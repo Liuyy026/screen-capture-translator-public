@@ -62,6 +62,7 @@ fn has_content(block: &Value) -> bool {
 }
 pub(super) fn allowed(block: &Value, block_id: Option<&str>) -> bool {
     !truth(&block["edited"])
+        && (block_id.is_some() || !crate::runtime::refresh_confirmed_translation(block))
         && !keeps_original(block)
         && !crate::ocr_review::suppressed(block)
         && block["overlay"] != "skip"

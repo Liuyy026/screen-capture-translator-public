@@ -325,6 +325,27 @@ mod tests {
     }
 
     #[test]
+    fn proofreading_reports_identified_damaged_legacy_pages_and_leaves_them_in_place() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let mut runtime = super::super::tests::isolated_runtime(root)?;
+        runtime.sr.root = root.join("sr");
+        let image = original_file(root)?;
+        let digest = format!("{:x}", Sha256::digest(fs::read(&image)?));
+        let (_, legacy) = legacy_fixture(root, &digest, "text", "standard", true)?;
+        let cache = runtime.cache_for(&image, "text")?;
+        let settings = Settings::default();
+        assert_eq!(runtime.proofread_page(&image, "text", &settings)["status"], "ready");
+        fs::write(&legacy, b"{broken")?;
+        let report = runtime.proofread_page(&image, "text", &settings);
+        assert_eq!(report["status"], "error");
+        assert!(report["note"].as_str().unwrap().contains("损坏"));
+        assert_eq!(fs::read(&legacy)?, b"{broken");
+        assert!(!cache.exists());
+        Ok(())
+    }
+
+    #[test]
     fn tied_legacy_revisions_and_evicted_identities_are_unresolved_in_preflight() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path();

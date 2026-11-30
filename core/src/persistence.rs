@@ -17,6 +17,29 @@ pub fn atomic_bytes(path:&Path,bytes:&[u8])->Result<()>{
     Ok(())
 }
 
+pub fn create_page_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_temp(path, bytes)?.persist_noclobber(path).map_err(|error| {
+        if error.error.kind() == std::io::ErrorKind::AlreadyExists {
+            anyhow::Error::from(crate::runtime::PageRevisionChanged)
+        } else { error.into() }
+    })?;
+    Ok(())
+}
+
+/// An archive is named by its revision. An existing snapshot must contain
+/// exactly those bytes before the active page may be replaced.
+pub fn archive_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
+    match write_temp(path, bytes)?.persist_noclobber(path) {
+        Ok(_) => Ok(()),
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+            ensure!(fs::symlink_metadata(path)?.is_file() && fs::read(path)? == bytes,
+                "历史缓存校验失败，当前缓存已保留。");
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 pub fn validate_page(page: &Value) -> Result<()> {
     let dimensions_valid = ["width", "height"].iter().all(|&field|
         page[field].as_u64().is_some_and(|size| (1..=i32::MAX as u64).contains(&size)));

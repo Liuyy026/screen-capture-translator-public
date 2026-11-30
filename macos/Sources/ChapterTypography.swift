@@ -40,7 +40,7 @@ struct ChapterTypography: Codable {
             return String(format: "%.4f", locale: Locale(identifier: "en_US_POSIX"),
                           coordinate / Double(dimension))
         }
-        return ([block.id] + bounds).joined(separator: ":")
+        return ([block.typography_anchor_id ?? block.id] + bounds).joined(separator: ":")
     }
 
     static func pageKey(image: URL, cache: URL) -> String {

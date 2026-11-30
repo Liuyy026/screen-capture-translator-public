@@ -58,6 +58,11 @@ struct ReaderEditDraft: Equatable {
         draft.phase = .saving; drafts[key] = draft
     }
 
+    func discardDraft(_ key: ReaderDraftKey) {
+        guard drafts[key]?.phase == .editing else { return }
+        drafts.removeValue(forKey: key)
+    }
+
     func finishSave(_ key: ReaderDraftKey, succeeded: Bool, visibleCache: String?) {
         guard var draft = drafts[key] else { return }
         if succeeded && visibleCache != key.cache {

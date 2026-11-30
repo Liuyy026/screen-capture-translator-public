@@ -30,6 +30,10 @@ fn automatic(page: &Value) -> bool {
 }
 
 fn may_evict(path: &Path) -> bool {
+    // A reviewed machine translation can still be tagged automatic. Its
+    // confirmation and undo history both depend on the active page.
+    if path.with_extension("proofreading").is_file()
+        || path.with_extension("ocr-history").join("previous.json").is_file() { return false; }
     let read = || -> Result<Value> {
         let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path)?;
         ensure!(file.metadata()?.len() <= MAX_RECORD_BYTES, "oversized record");
@@ -272,6 +276,21 @@ mod tests {
         assert!(!second.exists()&&third.exists());assert_eq!(report.protected_entries,1);
         drop(pin);
         store.sweep(future,0,0).unwrap();assert!(!third.exists());
+    }
+
+    #[test]
+    fn protects_automatic_pages_with_confirmed_findings_or_ocr_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store { root: dir.path().to_owned() };
+        let confirmed = save(&store.root, &format!("{:064x}.json", 1), &page(), 90);
+        let refreshed = save(&store.root, &format!("vision-v1/{:064x}.json", 2), &page(), 90);
+        fs::write(confirmed.with_extension("proofreading"), br#"{"1":"confirmed"}"#).unwrap();
+        let history = refreshed.with_extension("ocr-history");
+        fs::create_dir(&history).unwrap();
+        fs::write(history.join("previous.json"), "{}").unwrap();
+        let report = store.sweep(SystemTime::now(), 1, 0).unwrap();
+        assert_eq!(report.protected_entries, 2);
+        assert!(confirmed.is_file() && refreshed.is_file());
     }
 
     #[test]

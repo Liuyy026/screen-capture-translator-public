@@ -244,6 +244,25 @@ impl Runtime {
         self.export_sources(image, mode, settings, None)?.report()
     }
 
+    // An unmaterialized page can already have a stable/legacy OCR result or
+    // (in vision mode) a derived text result. Bind the same source choice as
+    // the reader/export path without publishing a page or migrating old data.
+    pub(crate) fn chapter_ocr_seed(&self, image: &Path, cache: &Path, mode: &str,
+        settings: &Settings, effective: Option<&Path>) -> Result<Option<(String,Vec<u8>)>> {
+        let bytes = read_page_image(image,cache)?;
+        let (selected,unresolved,_) = self.reader_record(Original::Bytes(&bytes),effective,Some(settings),mode,cache)?;
+        let Some(record) = selected else {
+            ensure!(unresolved.iter().all(Option::is_none),
+                "旧增强缓存缺少来源凭据，请先打开本页核对。");
+            return Ok(None);
+        };
+        ensure!(record.origin != "existing", PageRevisionChanged);
+        let fingerprint = sha(&serde_json::to_vec(&(record.identity,unresolved))?);
+        let page = record.page.map_err(anyhow::Error::msg)?;
+        let bytes = match record.bytes { Some(bytes) => bytes, None => serde_json::to_vec_pretty(&page)? };
+        Ok(Some((fingerprint, bytes)))
+    }
+
     fn confirmed_sources(&self, image: &Path, mode: &str, settings: &Settings, effective: Option<&Path>) -> Result<Sources> {
         self.export_sources(image, mode, settings, effective).map_err(|error| {
             if error.downcast_ref::<std::io::Error>().is_some_and(|cause| cause.kind() == ErrorKind::NotFound)

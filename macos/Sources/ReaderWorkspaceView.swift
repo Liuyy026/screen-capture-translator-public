@@ -11,13 +11,48 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
     @AppStorage("reader.inspectorWidth") private var preferredInspectorWidth = 356.0
     @ViewState private var inspectorDrag: InspectorDrag?
     @ViewState private var showsChapterTypography = false
+    @ViewState private var showsChapterReview = false
     @ViewState private var showsWorkGlossary = false
     @ViewState private var pendingExportTarget: ExportReviewTarget?
+    @ViewState private var reviewTarget: ExportReviewTarget?
     @ViewState private var cropZoom: ReaderCropZoom?
+    @ViewState private var pageCachePrompt: PageCachePrompt?
 
     private struct InspectorDrag {
         let initialWidth: CGFloat
         var translation: CGFloat = 0
+    }
+
+    private enum PageCachePrompt {
+        case unsavedDrafts
+        case unsavedReviewDraft
+        case confirm(Reader.PageCacheChange)
+        case confirmChapter(Reader.ChapterCacheRefresh)
+
+        var title: String {
+            switch self {
+            case .unsavedDrafts, .unsavedReviewDraft: "先处理未保存的修改"
+            case .confirm(let change): change.kind == .refresh ? "重新识别本页？" : "恢复上一版缓存？"
+            case .confirmChapter: "重新识别整章？"
+            }
+        }
+
+        var detail: String {
+            switch self {
+            case .unsavedDrafts:
+                return "当前页有未保存的对白修改。请先保存或撤销，再操作缓存。"
+            case .unsavedReviewDraft:
+                return "进入整章校对会跳到有疑点的对白。请先在对白栏保存或撤销当前页的草稿。"
+            case .confirmChapter(let refresh):
+                return "检查「\(refresh.folder)」的 \(refresh.pages.count) 页，重新识别已有\(refresh.modeName)缓存的页面。原文与位置都对应的框沿用译文。新增、拆分、合并或原文变化的框会列入「整章校对」。没有可用缓存或有未保存修改的页面会跳过。相同图片共用结果，旧版可逐页恢复。"
+            case .confirm(let change):
+                let file = "「\(change.image.lastPathComponent)」"
+                if change.kind == .restore {
+                    return "将恢复\(file)在\(change.modeName)模式下的上一版缓存。当前识别结果、译文和已保存的手动修改也会备份。"
+                }
+                return "将重新识别\(file)中的日文，更新本页的\(change.modeName)缓存。原文与位置都对应的框沿用译文。有变化的框会列入「整章校对」。旧版可以恢复，内容相同的图片副本共用结果。"
+            }
+        }
     }
 
     private static let inspectorDividerWidth: CGFloat = 9
@@ -60,6 +95,39 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
             if let chapter = reader.glossaryChapter {
                 ReaderGlossaryView(reader: reader, workspace: workspace, chapter: chapter)
             }
+        }
+        .sheet(isPresented: $showsChapterReview) {
+            ReaderChapterReviewView(reader: reader, workspace: workspace,
+                                    initialFocus: reviewTarget.flatMap { target in
+                                        target.blockID.map { ChapterReviewItem.ID(image: target.image, blockID: $0) }
+                                    }, initialEnhancement: reviewTarget?.enhancement)
+        }
+        .alert(pageCachePrompt?.title ?? "", isPresented: Binding(
+            get: { pageCachePrompt != nil },
+            set: { if !$0 { pageCachePrompt = nil } }
+        ), presenting: pageCachePrompt) { prompt in
+            switch prompt {
+            case .unsavedDrafts, .unsavedReviewDraft:
+                Button("好", role: .cancel) {}
+            case .confirm(let change):
+                Button("取消", role: .cancel) {}
+                Button(change.kind == .refresh ? "重新识别" : "恢复", role: .destructive) {
+                    guard !workspace.hasUnsavedDrafts(in: change.cache.path) else {
+                        reader.error = "当前页有未保存的对白修改。请先保存或撤销，再操作缓存。"
+                        return
+                    }
+                    reader.changePageCache(change) { workspace.resetDrafts(in: change.cache.path) }
+                }
+            case .confirmChapter(let refresh):
+                Button("取消", role: .cancel) {}
+                Button("重新识别整章", role: .destructive) {
+                    reader.refreshChapterCache(refresh, protectedCaches: workspace.unsavedDraftCaches) {
+                        workspace.resetDrafts(in: $0)
+                    }
+                }
+            }
+        } message: { prompt in
+            Text(prompt.detail)
         }
         .task { if startsServices { reader.startup() } }
         .onReceive(reader.$page) { page in
@@ -158,6 +226,12 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
                 Label("整章超分", systemImage: "viewfinder").labelStyle(.titleAndIcon)
             }.disabled(!reader.canEnhanceChapter || cropping).accessibilityIdentifier("enhance-chapter")
                 .help("按处理设置超分整个文件夹；前置增强关闭时使用 MetalFX。")
+            Button(action: startChapterReview) {
+                Label("整章校对", systemImage: "checklist").labelStyle(.titleAndIcon)
+            }
+            .disabled(reader.files.isEmpty || working || reader.loadingPage || reader.openingFolder || cropping)
+            .accessibilityIdentifier("chapter-review")
+            .help("逐处对照原图核对本章有疑点的对白")
             Button { workspace.showsExportOptions = true } label: {
                 Label("导出漫画", systemImage: "square.and.arrow.up").labelStyle(.titleAndIcon)
             }.disabled(!reader.canEnhanceChapter || cropping).accessibilityIdentifier("export-chapter")
@@ -168,6 +242,18 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
             Menu {
                 Button("圈选补识别", action: reader.beginCrop).disabled(!reader.canBeginCrop)
                 Button("只识别本页日文") { reader.run(operation: "ocr") }
+                Button("重新识别本页…") { promptForPageCacheChange(.refresh) }
+                    .disabled(reader.pageCacheChange(.refresh) == nil)
+                    .accessibilityIdentifier("refresh-page-ocr")
+                if reader.hasPageCacheBackup {
+                    Button("恢复上一版缓存…") { promptForPageCacheChange(.restore) }
+                        .disabled(reader.pageCacheChange(.restore) == nil)
+                        .accessibilityIdentifier("restore-page-cache")
+                }
+                Button("重新识别整章…") {
+                    if let refresh = reader.chapterCacheRefresh { pageCachePrompt = .confirmChapter(refresh) }
+                }.disabled(reader.chapterCacheRefresh == nil)
+                    .accessibilityIdentifier("refresh-chapter-ocr")
                 Button("翻译整个文件夹") { reader.run(batch: true) }.disabled(!reader.engineReady)
                 Button("本作译名…") { showsWorkGlossary = true }
                     .accessibilityIdentifier("work-glossary")
@@ -180,10 +266,41 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
         }
     }
 
+    private func promptForPageCacheChange(_ kind: Reader.PageCacheChange.Kind) {
+        guard let change = reader.pageCacheChange(kind) else { return }
+        pageCachePrompt = workspace.hasUnsavedDrafts(in: change.cache.path) ? .unsavedDrafts : .confirm(change)
+    }
+
+    private func canLeaveDialogue() -> Bool {
+        if let cache = reader.editCacheIdentity, workspace.hasUnsavedDrafts(in: cache) {
+            if let block = reader.page?.blocks.first(where: { block in
+                let draft = workspace.draft(for: ReaderDraftKey(cache: cache, blockID: block.id), block: block)
+                return draft.changed && draft.phase != .saved
+            }) {
+                selectBlock(block.id)
+                pageCachePrompt = .unsavedReviewDraft
+                return false
+            }
+        }
+        return true
+    }
+
     private func openExportTarget(_ target: ExportReviewTarget) {
-        guard reader.files.contains(target.image), !reader.busy, !reader.openingFolder, !cropping else { return }
+        guard reader.files.contains(target.image), !reader.busy, !reader.openingFolder, !cropping, canLeaveDialogue() else { return }
         workspace.showsInspector = true
-        reader.showExportTarget(target) {}
+        reader.showExportTarget(target) {
+            if target.layout {
+                reviewTarget = target
+                showsChapterReview = true
+            }
+        }
+    }
+
+    private func startChapterReview() {
+        guard canLeaveDialogue() else { return }
+        reviewTarget = nil
+        workspace.showsInspector = true
+        showsChapterReview = true
     }
 
     @ToolbarContentBuilder private var translationToolbarItem: some ToolbarContent {

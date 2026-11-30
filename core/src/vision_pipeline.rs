@@ -34,6 +34,8 @@ pub fn prepare(image: &Path, destination: &Path, ordinary_root: &Path) -> Result
 pub fn from_text(mut page: Value) -> Value {
     if let Some(blocks) = page["blocks"].as_array_mut() {
         for b in blocks {
+            // A new vision page can inherit OCR and manual text, but its review history is separate.
+            remove(b, &["ocr_change", "ocr_refresh_confirmation"]);
             if !truth(&b["edited"]) {
                 b["translation"] = json!("");
                 b["error"] = json!("");

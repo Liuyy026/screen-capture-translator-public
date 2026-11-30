@@ -148,17 +148,18 @@ private struct ReaderCropOCRButton: View {
     }
 }
 
-private struct ReaderSelectedBlockEditor: View {
+struct ReaderSelectedBlockEditor: View {
     @ObservedObject var reader: Reader
     @ObservedObject var workspace: ReaderWorkspaceState
     let block: TextBlock
     let key: ReaderDraftKey
     @Binding var showsTypography: Bool
     @Binding var showsTypographyDetails: Bool
+    var isChapterReview = false
     @InspectorState private var remembersTerm = false
 
     private var draft: ReaderEditDraft { workspace.draft(for: key, block: block) }
-    private var disabled: Bool { reader.cropSession != nil || reader.busy || reader.openingFolder || reader.preparingImage || draft.phase != .editing }
+    private var disabled: Bool { reader.cropSession != nil || reader.busy || reader.openingFolder || reader.preparingImage || (isChapterReview && reader.loadingPage) || draft.phase != .editing }
     private var retryDisabled: Bool {
         disabled || draft.changed || !reader.engineReady || block.keepsOriginal || block.needsOCRReview
     }
@@ -195,12 +196,14 @@ private struct ReaderSelectedBlockEditor: View {
                     Text("已修改").font(.system(size: 11)).foregroundStyle(ReaderPalette.secondary)
                 }
                 Spacer(minLength: 0)
-                ReaderCropOCRButton(reader: reader)
-                Button { move(-1) } label: { Label("上一条对白", systemImage: "chevron.up").labelStyle(.iconOnly) }
-                    .disabled(index == 0).help("上一条对白").accessibilityIdentifier("previous-dialogue")
-                Button { move(1) } label: { Label("下一条对白", systemImage: "chevron.down").labelStyle(.iconOnly) }
-                    .disabled(index >= (reader.page?.blocks.count ?? 0) - 1)
-                    .help("下一条对白").accessibilityIdentifier("next-dialogue")
+                if !isChapterReview {
+                    ReaderCropOCRButton(reader: reader)
+                    Button { move(-1) } label: { Label("上一条对白", systemImage: "chevron.up").labelStyle(.iconOnly) }
+                        .disabled(index == 0).help("上一条对白").accessibilityIdentifier("previous-dialogue")
+                    Button { move(1) } label: { Label("下一条对白", systemImage: "chevron.down").labelStyle(.iconOnly) }
+                        .disabled(index >= (reader.page?.blocks.count ?? 0) - 1)
+                        .help("下一条对白").accessibilityIdentifier("next-dialogue")
+                }
             }.buttonStyle(ReaderControlButtonStyle()).frame(height: 28)
             Picker("对话框处理", selection: Binding(get: { block.keepsOriginal }, set: {
                 reader.setPreserveBubble($0, id: block.id)
@@ -208,7 +211,7 @@ private struct ReaderSelectedBlockEditor: View {
                 Text("翻译此框").tag(false)
                 Text("保留原框").tag(true)
             }.labelsHidden().pickerStyle(.segmented)
-                .disabled(disabled)
+                .disabled(disabled || (isChapterReview && draft.changed))
                 .help("保留原框会对整个对话框跳过翻译和回填。")
                 .accessibilityIdentifier("dialogue-language")
             field("日文原文", text: Binding(get: { draft.source }, set: {
@@ -232,9 +235,11 @@ private struct ReaderSelectedBlockEditor: View {
                         }
                     }
                 }
-            Divider().overlay(ReaderPalette.separator)
-            ReaderBlockTypographyView(reader: reader, block: block, key: key, isDisabled: disabled,
-                                      isExpanded: $showsTypography, showsDetails: $showsTypographyDetails)
+            if !isChapterReview {
+                Divider().overlay(ReaderPalette.separator)
+                ReaderBlockTypographyView(reader: reader, block: block, key: key, isDisabled: disabled,
+                                          isExpanded: $showsTypography, showsDetails: $showsTypographyDetails)
+            }
             if block.source_translation_pending == true, !block.translation.isEmpty {
                 Button("已核对，采用现有译文") {
                     reader.saveEdit(id: block.id, source: block.source, translation: block.translation)
@@ -262,16 +267,25 @@ private struct ReaderSelectedBlockEditor: View {
                 }.frame(height: 64).foregroundStyle(ReaderPalette.secondary)
             }
             HStack {
-                Button { reader.retryBlock(block.id) } label: { Label("重新翻译", systemImage: "arrow.clockwise") }
+                Button { reader.retryBlock(block.id) } label: {
+                    Label(isChapterReview ? "单句重译" : "重新翻译", systemImage: "arrow.clockwise")
+                }
                     .buttonStyle(.borderless).font(.system(size: 12))
                     .disabled(retryDisabled).opacity(retryDisabled ? 0.4 : 1)
                     .accessibilityIdentifier("retry-dialogue")
                 Spacer(minLength: 4)
                 if draft.changed && draft.phase != .saved {
+                    Button("撤销修改") { workspace.discardDraft(key) }
+                        .buttonStyle(.link).disabled(disabled)
+                        .accessibilityIdentifier("discard-dialogue-draft")
                     Button("保存修改", action: save).buttonStyle(ReaderPrimaryButtonStyle())
                         .disabled(disabled).accessibilityIdentifier("save-dialogue")
                 }
             }.frame(minHeight: 30)
+            if isChapterReview && !reader.engineReady {
+                Text("单句重译需要连接翻译服务。")
+                    .font(.caption).foregroundStyle(ReaderPalette.secondary)
+            }
         }.padding(12)
     }
 
@@ -280,8 +294,8 @@ private struct ReaderSelectedBlockEditor: View {
             Text(title).font(.system(size: 11)).foregroundStyle(ReaderPalette.secondary)
             // Measure at the editor's wrapping width, including the empty line after a final Return.
             Text(verbatim: text.wrappedValue + "\u{200B}")
-                .lineLimit(4).fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, minHeight: 18, alignment: .leading)
+                .lineLimit(isChapterReview ? 8 : 4).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: isChapterReview ? 46 : 18, alignment: .leading)
                 .padding(.horizontal, 8).hidden().accessibilityHidden(true)
                 .overlay {
                     TextEditor(text: text).scrollContentBackground(.hidden)

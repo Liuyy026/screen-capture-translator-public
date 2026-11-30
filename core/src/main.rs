@@ -13,6 +13,7 @@ mod model_session;
 mod models;
 mod ocr;
 mod ocr_review;
+mod ocr_reconciliation;
 mod overlay;
 mod panels;
 mod persistence;

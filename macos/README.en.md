@@ -47,8 +47,6 @@ The source build produces `macos/dist/Koma.app` and uses the bundle identifier `
 
 Open an image folder, configure the provider, endpoint, optional key and model, then process a page or folder. Use the bottom bar to switch between original or enhanced image, text boxes and Chinese rendering. The zoom menu can fit the whole page, and clicking the page number opens chapter thumbnails. The dialogue pane is collapsible. Drag the divider to resize the dialogue pane. Expand **Typesetting** (`排版`) for the selected dialogue to change its font, size and direction. **Reflow page** (`重排本页`) uses saved translations. Unsaved drafts survive dialogue and page switches during the current session. Save edits before retranslating an entry. Batch processing protects saved manual translations.
 
-With pre-enhancement off, chapter processing delivers the first translated page before switching to grouped OCR and translation. Temporary service failures get one automatic retry using the page checkpoint.
-
 Use **Processing settings** (`处理设置`) in the top toolbar to choose enhancement, translation mode, provider and model. **Enhance chapter** applies the current settings to the folder and uses MetalFX when pre-enhancement is off. Changing enhancement settings reuses OCR, translations and manual edits within the selected translation mode. See the [upscaling guide in Chinese](../docs/macos-super-resolution.md).
 
 Open **Page diagnostics** (`本页诊断`) at the bottom to see the image's pixel dimensions and the upscaling, OCR, translation and layout status. Click a flagged dialogue to jump to its editor. The panel can also reveal the local log in Finder.
@@ -56,6 +54,12 @@ Open **Page diagnostics** (`本页诊断`) at the bottom to see the image's pixe
 When a box looks like blank space or screentone, the reader pauses translation and rendering for that box. Check the source image and select **Confirm as text** (`确认为文字，恢复处理`) in the dialogue pane to resume. See the [Mac workflow audit (Chinese)](../docs/macos-flow-audit.md) for the save, cancellation and export regression checks.
 
 ### Correct missed text and move a translation
+
+To rerun OCR on a cached page, open **…** next to the recognition and translation button and choose **重新识别本页…**. Koma keeps existing translations and manual edits where the source text and position uniquely match, including when OCR assigns a new block ID. New, split, merged, ambiguous and text-changed boxes appear in **整章校对**. Expand the previous OCR entry to see the old text and translations when a previous box corresponds to the new location. A box that disappeared entirely remains available in the previous page version. **恢复上一版缓存…** in the same menu brings back the previous boxes, translations and saved edits. The chapter keeps its typography settings and applies them to matching boxes.
+
+Page caches use the SHA-256 digest of the original file's contents. Renamed, moved and identical copies share a page cache within the same translation mode. Ordinary and vision-assisted translation each have their own cache.
+
+To refresh cached pages throughout the open folder, choose **重新识别整章…** from **…** and confirm once. Koma processes identical files once and skips pages without a usable cache or with unsaved dialogue drafts. Each completed page is saved independently, so you can stop the job and keep its progress. The status bar shows how many translations were kept and how many changed boxes need review. Use **整章校对** to edit or retranslate a changed bubble, or open an individual page and select **恢复上一版缓存…** to recover its previous result.
 
 Click **圈选补识别** to open the correction inspector. Drag around a missed line or column on the original page. A broad selection covering multiple dialogues zooms the canvas so you can mark each missing strip separately. Review the Japanese and the complete sentence for each destination, or create a new dialogue. If two destinations are plausible, choose between their previews. Check overlapping selections against the original image. Save commits the strips together. You can supply a complete Chinese translation for each affected dialogue or keep its previous translation for review.
 
@@ -71,6 +75,12 @@ After saving a proofread line, choose **记为本作译名…** in the dialogue 
 
 Open **… → 本作译名… → 核对旧译文** to check the current chapter and translation mode. Review lines where the source term occurs and its preferred translation is missing. Keep an intentional variant with **保留现译**, or choose **修改这句…** and save the revised line. **显示已保留** brings back retained variants. Older entries with a whole translation and no line mapping are checked as a group. Keep the group or open its page and generate per-box translations before editing individual lines. Saving terms and scanning do not write any translations. Identical image files share one page cache per mode.
 
+### Proofread a chapter
+
+Open an image folder and click **Proofread chapter** (`整章校对`) in the toolbar. Koma scans saved results for the current translation mode and opens the first flagged bubble. Use the pending list to jump to another, or switch between the original crop and the full page. The editor shows the source, translation and reason for review.
+
+Save any edits or click **Retranslate this dialogue** (`单句重译`) and read the result before confirming. **Confirm and continue** (`确认并到下一处`) records the decision and selects the next pending bubble. Confirmations are tied to the image, mode, dialogue and evidence. Changed text or warnings can bring the bubble back. The sheet lists pages it could not check.
+
 ### Export manga
 
 1. Click **Export manga** (`导出漫画`) and choose the whole chapter or specific pages. Use the page numbers in the reader, for example `1, 3, 5–8`.
@@ -80,7 +90,9 @@ Open **… → 本作译名… → 核对旧译文** to check the current chapte
 
 The app composites existing Chinese layouts onto the enhanced images and saves local PNGs with the original chapter numbers, such as `001.png`, `003.png` and `005.png`. It uses the current enhancement settings, with MetalFX when pre-enhancement is off. Preserved bubbles and areas without usable translations retain the original text. If the folder name is taken, the app adds a number. After export, reveal the folder in Finder from the status bar.
 
-For omitted text, open the export details in the completion window or status bar to see the page, numbered text box and reason.
+Chapter review also lists layout problems. Adjust the font size or text frame width for an overflowing bubble and check whether it fits. Areas without a safe repair region retain the original artwork. After export, the completion window and status bar also link to individual omitted boxes.
+
+With pre-enhancement off, chapter processing delivers the first translated page before switching to grouped OCR and translation. Temporary service failures get one automatic retry using the page checkpoint.
 
 ## Connections and isolated data
 

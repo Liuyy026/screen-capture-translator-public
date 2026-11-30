@@ -20,6 +20,7 @@ struct TextBlock: Codable, Identifiable {
     var source_translation_pending: Bool?
     var source_boxes: [[Double]]?
     var typography_anchor: [Double]?
+    var typography_anchor_id: String?
     var vertical: Bool
     var edited: Bool
     var vision_source: String?

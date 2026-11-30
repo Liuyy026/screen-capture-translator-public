@@ -14,8 +14,13 @@ mod page_source;
 mod export_source;
 #[path = "manual_ocr.rs"]
 mod manual_ocr;
+#[path = "runtime_page_history.rs"]
+mod page_history;
 #[path = "runtime_glossary.rs"]
 mod glossary_review;
+#[path = "runtime_proofreading.rs"]
+mod proofreading;
+pub(crate) use proofreading::refresh_confirmed_translation;
 
 pub struct Runtime{
     pub cache_root:PathBuf,
@@ -62,14 +67,17 @@ impl PageVersion<'_> {
 
     fn open(&self, source: &Path, cache: &Path) -> Result<(Value, tempfile::NamedTempFile)> {
         let page = persistence::parse_page(&self.verified_bytes(cache)?)?;
-        let image = read_page_image(source, cache)?;
-        // Enhancement and visual translation reopen paths after awaiting other
-        // work. Keep their inputs bound to these verified bytes until commit.
-        let suffix = source.extension().and_then(|s| s.to_str()).map(|s| format!(".{s}")).unwrap_or_default();
-        let mut snapshot = tempfile::Builder::new().prefix("koma-retry-").suffix(&suffix).tempfile()?;
-        snapshot.write_all(&image)?;
-        Ok((page, snapshot))
+        Ok((page, snapshot_image(source, cache)?))
     }
+}
+
+fn snapshot_image(source: &Path, cache: &Path) -> Result<tempfile::NamedTempFile> {
+    let image = read_page_image(source, cache)?;
+    // Enhancement and inference reopen paths after awaiting other work.
+    let suffix = source.extension().and_then(|s| s.to_str()).map(|s| format!(".{s}")).unwrap_or_default();
+    let mut snapshot = tempfile::Builder::new().prefix("koma-page-").suffix(&suffix).tempfile()?;
+    snapshot.write_all(&image)?;
+    Ok(snapshot)
 }
 
 impl ProcessOptions<'_> {
@@ -87,6 +95,7 @@ struct Checkpoints<'a, O> {
     observer: &'a mut O,
     source: &'a Path,
     single_block: bool,
+    temporary_confirmations: bool,
 }
 
 impl<O: Observer> Observer for Checkpoints<'_, O> {
@@ -94,7 +103,9 @@ impl<O: Observer> Observer for Checkpoints<'_, O> {
     fn progress(&mut self, message: &str) -> Result<()> { self.observer.progress(message) }
     fn metrics(&mut self, event: &Value) -> Result<()> { self.observer.metrics(event) }
     fn save(&mut self, page: &Value) -> Result<()> {
-        if self.single_block { Ok(()) } else { self.observer.save(page) }
+        if self.single_block { return Ok(()); }
+        if self.temporary_confirmations { self.observer.save(&proofreading::persisted_batch(page)) }
+        else { self.observer.save(page) }
     }
 }
 
@@ -228,7 +239,8 @@ impl Runtime{
             export_source::audit_for_read(page)?;
             let _ = crate::cache_policy::touch(&cache);
         }
-        Ok(json!({"cache":cache,"page":page,"revision":revision,"layout_image":image}))
+        let can_restore = revision.as_deref().is_some_and(|current| page_history::can_restore(&cache, current));
+        Ok(json!({"cache":cache,"page":page,"revision":revision,"layout_image":image,"can_restore":can_restore}))
     }
 
     async fn recognize_blocks(&self, original: &Path, effective: &Path) -> Result<Value> {
@@ -289,6 +301,7 @@ impl Runtime{
         let layout_image = if existing.as_ref().is_some_and(|page| page["layout_provenance"]["version"] == 1) {
             None
         } else { Some(input) };
+        let mut temporary_confirmations = false;
         let mut page = if let Some(mut page) = existing {
             upgrade_original_selections(&mut page, input, cache)?;
             let complete_partial = page["manual_ocr_partial_page"] == true && target.is_none()
@@ -304,6 +317,9 @@ impl Runtime{
             }
             let original = read_page_image(input, cache)?;
             review_ocr_bytes(&mut page, &original, cache)?;
+            if options.operation != "ocr" && target.is_none() {
+                temporary_confirmations = proofreading::protect_batch(&mut page, &original, cache, options.mode)?;
+            }
             page
         } else {
             observer.progress("正在自动寻找文字并识别日文，首次处理会稍慢…")?;
@@ -324,7 +340,7 @@ impl Runtime{
             block["translation"]=json!("");block["error"]=json!("");block["edited"]=json!(false);
             block.as_object_mut().unwrap().remove("retranslation_error");
         }
-        let mut checkpoints = Checkpoints { observer, source, single_block: target.is_some() };
+        let mut checkpoints = Checkpoints { observer, source, single_block: target.is_some(), temporary_confirmations };
         // The observer owns checkpointing for the destination selected above.
         checkpoints.save(&page)?;
         if options.operation != "ocr" {
