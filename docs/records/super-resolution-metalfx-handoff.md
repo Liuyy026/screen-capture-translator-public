@@ -7,7 +7,7 @@
 
 ## 已完成
 
-- `macos/tools/MetalFXUpscaler.swift`：真实 Apple MetalFX **spatial**，检查设备能力；没有 temporal 模拟或 CPU 插值替代。sRGB BGRA8 perceptual 输入/输出，Core Image 解码并应用图片方向。等待 GPU command 完成，检查错误与输出尺寸，生成新 PNG；拒绝覆盖输入、已有输出及不支持的预设。
+- `macos/Helpers/MetalFXUpscaler.swift`：真实 Apple MetalFX **spatial**，检查设备能力；没有 temporal 模拟或 CPU 插值替代。sRGB BGRA8 perceptual 输入/输出，Core Image 解码并应用图片方向。等待 GPU command 完成，检查错误与输出尺寸，生成新 PNG；拒绝覆盖输入、已有输出及不支持的预设。
 - MetalFX 仅支持 `standard`。`conservative` / `denoise` 明确非零退出，不假称具备降噪能力。能力结果包含 engine/available/presets/reason/backend_version、系统 build 和 GPU 名称。MetalFX 使用系统框架，无下载权重。
 - `core/src/super_resolution.rs`：统一 helper 协议、1440/2160 长边或高度等比尺寸、达标跳过、可取消 GPU 门控、临时目录与原子发布、180 秒超时、独立进程组及取消时杀掉本任务进程树。`load_page` 与 `process` 都使用它。
 - 缓存身份包括：原图 SHA256、设置、实际尺寸、完整 capabilities（系统/后端/模型身份）、helper 可执行文件 SHA256。identity sidecar 保存实际输出 SHA256；命中时检查 identity、内容 hash 与解码尺寸；相同尺寸篡改/sidecar 损坏会重新生成。增强期间原文件变化拒绝发布。
@@ -71,19 +71,21 @@ stdout 为单个 JSON；日志到 stderr；失败退出非零。成功 JSON 至�
 
 在副本根目录执行；输出目录必须尚不存在。Python 的模型/图像测试用只读链接的现有 venv；不安装依赖。
 
+历史脚本取自 [精简前的源码](https://github.com/Liuyy026/screen-capture-translator-public/tree/75c7276a93f1d6a55ff09592cf1b2dbd3aede91f)。将 `HISTORICAL_CORE_TOOLS` 设为该版本中 `cargo.py` 所在目录的绝对路径。
+
 ```sh
 KOMA_APP_ID=local.koma.reader.rust.metalfx-test KOMA_CACHE_NAMESPACE=KomaReaderRustMetalFXTest macos/scripts/build.sh
-python3 tools/rust_migration/cargo.py test --quiet
-PYTHONDONTWRITEBYTECODE=1 macos/.venv/bin/python tools/rust_migration/verify_super_resolution.py --manifest .runtime/rust-migration/pages.json --output .runtime/super-resolution/recheck
-PYTHONDONTWRITEBYTECODE=1 macos/.venv/bin/python tools/rust_migration/verify_sr_cancellation.py --image .runtime/super-resolution/verification-01/page02-artificial-720.png --output .runtime/super-resolution/cancel-recheck
-PYTHONDONTWRITEBYTECODE=1 macos/.venv/bin/python tools/rust_migration/verify_sr_flow.py --image .runtime/super-resolution/verification-01/page02-artificial-720.png --output .runtime/super-resolution/flow-recheck
-PYTHONDONTWRITEBYTECODE=1 python3 tools/rust_migration/run_sr_review.py --flow .runtime/super-resolution/real-flow-02 --image .runtime/super-resolution/verification-01/page02-artificial-720.png --output .runtime/super-resolution/window-recheck
+python3 tools/core/cargo.py test --quiet
+PYTHONDONTWRITEBYTECODE=1 macos/.venv/bin/python "$HISTORICAL_CORE_TOOLS/verify_super_resolution.py" --manifest .runtime/rust-migration/pages.json --output .runtime/super-resolution/recheck
+PYTHONDONTWRITEBYTECODE=1 macos/.venv/bin/python tools/core/verify_sr_cancellation.py --image .runtime/super-resolution/verification-01/page02-artificial-720.png --output .runtime/super-resolution/cancel-recheck
+PYTHONDONTWRITEBYTECODE=1 macos/.venv/bin/python "$HISTORICAL_CORE_TOOLS/verify_sr_flow.py" --image .runtime/super-resolution/verification-01/page02-artificial-720.png --output .runtime/super-resolution/flow-recheck
+PYTHONDONTWRITEBYTECODE=1 python3 "$HISTORICAL_CORE_TOOLS/run_sr_review.py" --flow .runtime/super-resolution/real-flow-02 --image .runtime/super-resolution/verification-01/page02-artificial-720.png --output .runtime/super-resolution/window-recheck
 ```
 
 原有 Reader 完整回归命令：
 
 ```sh
-PYTHONDONTWRITEBYTECODE=1 python3 tools/rust_migration/verify_reader_state.py --manifest .runtime/rust-migration/pages.json --assets "${KOMA_READER_ASSETS_DIR:?请设为主项目的本地阅读器资产目录}" --output .runtime/super-resolution/reader-state-recheck
+PYTHONDONTWRITEBYTECODE=1 python3 "$HISTORICAL_CORE_TOOLS/verify_reader_state.py" --manifest .runtime/rust-migration/pages.json --assets "${KOMA_READER_ASSETS_DIR:?请设为主项目的本地阅读器资产目录}" --output .runtime/super-resolution/reader-state-recheck
 ```
 
 manifest 为本副本 `.runtime/rust-migration/pages.json` 的只读内容副本；assets 参数来自主项目，测试自行复制到独立输出，不修改主项目。Swift 新测试编译方式同现有 harness：`-D KOMA_REVIEW_HARNESS macos/Sources/*.swift macos/tests/SuperResolutionReaderTests.swift`，链接 SwiftUI/AppKit/CryptoKit/Security，参数为副本根、独立输出目录、两张人工720图片。

@@ -10,7 +10,7 @@ from PIL import Image, ImageDraw
 def core_binary(root):
     path = Path(os.environ.get('KOMA_TEST_CORE', root/'core/target/debug/koma-core')).resolve()
     if not path.is_file():
-        raise FileNotFoundError(f'Build the core first with tools/rust_migration/cargo.py build: {path}')
+        raise FileNotFoundError(f'Build the core first with tools/core/cargo.py build: {path}')
     return path
 
 

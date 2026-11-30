@@ -5,8 +5,8 @@
 ## 日常回归
 
 ```sh
-python3 tools/rust_migration/cargo.py test --locked -- --test-threads=1
-python3 tools/rust_migration/cargo.py build --locked
+python3 tools/core/cargo.py test --locked -- --test-threads=1
+python3 tools/core/cargo.py build --locked
 macos/.venv/bin/python scripts/check_regressions.py --native
 ```
 
@@ -27,4 +27,4 @@ python3 macos/release/package.py --version 2.3 --native-deps /path/to/native-dep
 
 ## 历史验收与评测
 
-2026-11-14 精简了旧模型/A-B/标注评测工具、35 页迁移对照、截图验收以及依赖历史素材的专项脚本。相关历史源码可从 [精简前版本](https://github.com/Liuyy026/screen-capture-translator-public/tree/75c7276a93f1d6a55ff09592cf1b2dbd3aede91f) 恢复，结果记录仍保留在 `docs/` 和 `进度汇总/`；旧报告中的命令只适用于对应历史版本，不能视为当前测试入口或本轮验证结果。
+2026-11-14 精简了旧模型/A-B/标注评测工具、35 页迁移对照、截图验收以及依赖历史素材的专项脚本。相关历史源码可从 [精简前版本](https://github.com/Liuyy026/screen-capture-translator-public/tree/75c7276a93f1d6a55ff09592cf1b2dbd3aede91f) 恢复，结果记录仍保留在 `docs/` 和 `docs/history/进度汇总/`；旧报告中的命令只适用于对应历史版本，不能视为当前测试入口或本轮验证结果。

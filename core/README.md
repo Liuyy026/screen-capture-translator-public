@@ -1,13 +1,13 @@
 # Koma 的 Rust 核心（macOS）
 
-本目录实现 Koma macOS 版的 Rust 核心。迁移时完成了 35 页效果与显示性能对照及真实窗口流程验收。目标职责与验收标准见 [迁移记录](../docs/rust-core-migration.md)。Python 模型进程仅运行检测、OCR 和背景修补模型。
+本目录实现 Koma macOS 版的 Rust 核心。迁移时完成了 35 页效果与显示性能对照及真实窗口流程验收。目标职责与验收标准见 [迁移记录](../docs/architecture/rust-core-migration.md)。Python 模型进程仅运行检测、OCR 和背景修补模型。
 
 ## 本地开发
 
 使用 Rust 工具链以及现有、已安装模型的 Python 环境。下列基础测试无需重新下载模型，不读取 API Key，不访问翻译接口。
 
 ```sh
-python3 tools/rust_migration/cargo.py test
+python3 tools/core/cargo.py test
 macos/.venv/bin/python -m unittest discover -s core/python -p 'test_*.py'
 ```
 
@@ -16,11 +16,11 @@ macos/.venv/bin/python -m unittest discover -s core/python -p 'test_*.py'
 ```sh
 python3 -m venv .runtime/build-tools
 .runtime/build-tools/bin/python -m pip install cmake==3.31.6 ninja==1.11.1.4
-python3 tools/rust_migration/build_opencv.py \
+python3 tools/core/build_opencv.py \
   --directory .runtime/native-deps \
   --cmake .runtime/build-tools/bin/cmake \
   --ninja .runtime/build-tools/bin/ninja
-python3 tools/rust_migration/cargo.py build
+python3 tools/core/cargo.py build
 ```
 
 ## 模型边界
@@ -44,7 +44,7 @@ python3 tools/rust_migration/cargo.py build
 构建 release 后运行（输入路径由调用方指定，输出 JSON 写标准输出）：
 
 ```sh
-python3 tools/rust_migration/cargo.py build --release
+python3 tools/core/cargo.py build --release
 core/target/release/koma-core display --image /path/to/page.webp --cache /path/to/page.json \
   --python macos/.venv/bin/python --worker core/python/model_worker.py --weights .models
 ```
@@ -53,7 +53,7 @@ core/target/release/koma-core display --image /path/to/page.webp --cache /path/t
 
 `background-render` 用于局部修补差分验证。`verify_reader_behavior.py` 将既有阅读显示行为断言接到 Rust CLI；完整章节像素与人工截图验收保留为历史记录，不属于当前离线核心回归。
 
-实际 OCR 页面组装、持久显示缓存、常驻任务服务和本地引擎生命周期已接入 Koma，验收结果与性能口径见 [验收报告](../docs/rust-core-validation.md)。
+实际 OCR 页面组装、持久显示缓存、常驻任务服务和本地引擎生命周期已接入 Koma，验收结果与性能口径见 [验收报告](../docs/architecture/rust-core-validation.md)。
 
 ## 常驻应用服务
 
@@ -109,6 +109,6 @@ core/target/release/koma-core translate \
 公开检出可用 `python scripts/check_regressions.py` 运行 `core/python/` 下的模型进程测试。原生差分检查从固定的 Git 历史中提取 Python 参照实现和测试断言，在临时目录完成比较。完整 Git 克隆可以离线运行下列检查。各选项见 [开发说明](../docs/development.md)。
 
 ```sh
-python3 tools/rust_migration/cargo.py build
+python3 tools/core/cargo.py build
 macos/.venv/bin/python scripts/check_regressions.py --native
 ```

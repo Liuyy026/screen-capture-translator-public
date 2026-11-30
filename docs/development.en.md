@@ -5,8 +5,8 @@ Run commands from the repository root after installing the Python model environm
 ## Regression checks
 
 ```sh
-python3 tools/rust_migration/cargo.py test --locked -- --test-threads=1
-python3 tools/rust_migration/cargo.py build --locked
+python3 tools/core/cargo.py test --locked -- --test-threads=1
+python3 tools/core/cargo.py build --locked
 macos/.venv/bin/python scripts/check_regressions.py --native
 ```
 
@@ -27,4 +27,4 @@ The packager verifies architecture, minimum OS, library paths and ad hoc signatu
 
 ## Historical acceptance and evaluation
 
-On 2026-11-14, historical model/A-B/annotation tools, 35-page migration comparisons, screenshot reviews, and corpus-specific scripts were removed. Their source remains in the [pre-cleanup revision](https://github.com/Liuyy026/screen-capture-translator-public/tree/75c7276a93f1d6a55ff09592cf1b2dbd3aede91f). Results remain in `docs/` and `进度汇总/`; historical commands require their corresponding source revision and are not current entry points or new validation evidence.
+On 2026-11-14, historical model/A-B/annotation tools, 35-page migration comparisons, screenshot reviews, and corpus-specific scripts were removed. Their source remains in the [pre-cleanup revision](https://github.com/Liuyy026/screen-capture-translator-public/tree/75c7276a93f1d6a55ff09592cf1b2dbd3aede91f). Results remain in `docs/` and `docs/history/进度汇总/`; historical commands require their corresponding source revision and are not current entry points or new validation evidence.

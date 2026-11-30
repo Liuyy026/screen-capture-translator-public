@@ -80,7 +80,7 @@ open macos/dist/Koma.app
 - macOS 支持单页和整章处理、单句重译、原文和译文编辑及手改保护。底部可切换显示和缩放、展开章节缩略图或收起对白栏。「本页诊断」汇总超分、识别、翻译与回填状态。
 - 在右侧对白编辑区选择「保留原框」，可让整个已识别气泡保留原样，跳过翻译与回填。切回「翻译此框」可恢复处理。
 - 「导出漫画」可将整章或指定页码合成为本地 PNG，保留章节原有页码。可指定保存位置与文件夹名称。操作方法见 [macOS 使用指南](macos/README.md#导出漫画)。
-- 「处理设置」可启用 MetalFX 或 Real-CUGAN，支持按长边或高度放大到 2560 或 3840 像素。切换增强设置会复用同一翻译方式下的 OCR、译文和手工修改。Real-CUGAN 使用精确的全图特征同步，减少密集网点漫画偏色。参见 [超分说明](docs/macos-super-resolution.md)。
+- 「处理设置」可启用 MetalFX 或 Real-CUGAN，支持按长边或高度放大到 2560 或 3840 像素。切换增强设置会复用同一翻译方式下的 OCR、译文和手工修改。Real-CUGAN 使用精确的全图特征同步，减少密集网点漫画偏色。参见 [超分说明](docs/architecture/macos-super-resolution.md)。
 - 普通与视觉翻译分别缓存；画面复核建议需人工确认保存，不能自动改写日文。
 - 中文横排按实际字宽和气泡轮廓换行，支持长句、相连或异形气泡及矩形旁白。窄长的日文竖排区域可自动改用中文竖排，也可在对白栏指定方向。
 - 按文字像素蒙版清字，局部修补网点和复杂背景，连续旁白按顺序合并，不再铺整条白底。
@@ -110,7 +110,7 @@ open macos/dist/Koma.app
 
 整章首次显示生成约快 2.1 倍。收益包含常驻进程和缓存复用，不能全部归因于 Rust。计时不含界面绘制，未强制清空系统文件缓存；**不是 OCR 或语言模型推理提速测试，也不是新一轮翻译质量评测**。内存统计口径不同，不能宣称内存降低；常驻模型会持续占用内存。
 
-完整方法、测试入口及本地证据索引见 [验收报告](docs/rust-core-validation.md)、[迁移记录](docs/rust-core-migration.md) 和 [当时的进度](进度汇总/07_填充修复与Rust重构_2026-11-08/当前进度_2026-11-08.md)。这些数据对应迁移时的构建。
+完整方法、测试入口及本地证据索引见 [验收报告](docs/architecture/rust-core-validation.md)、[迁移记录](docs/architecture/rust-core-migration.md) 和 [当时的进度](docs/history/进度汇总/07_填充修复与Rust重构_2026-11-08/当前进度_2026-11-08.md)。这些数据对应迁移时的构建。
 
 ## 限制与后续
 
@@ -123,17 +123,17 @@ open macos/dist/Koma.app
 ```text
 core/                   Rust 核心、原生桥与 Python 模型适配器
 macos/                  Swift 界面、应用构建及模型环境
-tools/rust_migration/   Rust 构建及离线核心回归
+tools/core/   Rust 构建及离线核心回归
 scripts/                模型准备、缓存迁移及回归入口
 docs/                   架构、迁移和验收记录
-进度汇总/               当前进度与分日期历史归档
+docs/history/进度汇总/               当前进度与分日期历史归档
 ```
 
 使用 [Mokuro](https://github.com/kha-white/mokuro)、[Manga OCR](https://github.com/kha-white/manga-ocr)、[Comic Text Detector](https://github.com/dmMaze/comic-text-detector)、[IOPaint / Anime LaMa](https://github.com/Sanster/IOPaint)、[OpenCV](https://github.com/opencv/opencv)、[Ollama](https://github.com/ollama/ollama) 等上游组件，各自遵循其许可证。Rust 图片兼容实现的来源与 Pillow 许可见 [第三方说明](core/THIRD_PARTY.md)。模型和依赖不纳入 Git。
 
 ## 漫画视觉翻译性能测试
 
-2026 年 11 月的 FH 两册测试覆盖 95 页。固定译文导出时，LaMa 图像进程的峰值从 14.14 GiB 降至 2.60 GiB，最终的 95 张 PNG 逐像素一致。[整册处理与导出实测](docs/fh-benchmark-2026-11-26.md)
+2026 年 11 月的 FH 两册测试覆盖 95 页。固定译文导出时，LaMa 图像进程的峰值从 14.14 GiB 降至 2.60 GiB，最终的 95 张 PNG 逐像素一致。[整册处理与导出实测](docs/records/fh-benchmark-2026-11-26.md)
 
 在同一台 Mac Studio（M5 Max，64 GB）上，用 Koma v0.22、macOS 27.0.1 和 oMLX 0.7.3 对两款 4-bit 模型做日译中测试。9B 为 `Qwen3.5-9B-The-Defiant-Fable-Uncensored-Heretic-MLX-4bit`，27B 为 `Qwen3.8-27B-Uncensored-MLX-4bit`。测试日期为 2026-11-21。
 

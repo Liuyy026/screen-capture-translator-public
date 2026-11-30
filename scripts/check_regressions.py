@@ -7,7 +7,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'tools/rust_migration'))
+sys.path.insert(0, str(ROOT / 'tools/core'))
 from baseline import prepare_baseline
 
 LOCAL_PYTHON_SUITES = ('tests', 'macos/tests')
@@ -79,7 +79,7 @@ def main():
         if args.native:
             for name in ('structure', 'reader_behavior', 'translation_protocol',
                          'translate_pipeline', 'vision_pipeline', 'runtime', 'sr_cancellation'):
-                command = [sys.executable, '-B', ROOT/f'tools/rust_migration/verify_{name}.py',
+                command = [sys.executable, '-B', ROOT/f'tools/core/verify_{name}.py',
                            '--output', output/name]
                 if name == 'sr_cancellation':
                     command += ['--image', ROOT/'samples/01.webp']

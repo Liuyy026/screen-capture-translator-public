@@ -87,4 +87,4 @@ Rust 仅管理自己启动的本地 Ollama 进程组和 runner。已存在的服
 - `python-baseline/report.json`、`native-benchmark-01/report.json`
 - `candidate-launch-verified.json`、`candidate-window-01.png`
 
-具体复现入口与各阶段边界见 [核心说明](../core/README.md) 和 [迁移记录](rust-core-migration.md)。
+具体复现入口与各阶段边界见 [核心说明](../../core/README.md) 和 [迁移记录](rust-core-migration.md)。

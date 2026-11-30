@@ -11,7 +11,7 @@ Build OpenCV 4.11.0 inside the project. This downloads source/build tools and do
 ```sh
 python3 -m venv .runtime/build-tools
 .runtime/build-tools/bin/python -m pip install cmake==3.31.6 ninja==1.11.1.4
-python3 tools/rust_migration/build_opencv.py \
+python3 tools/core/build_opencv.py \
   --directory .runtime/native-deps \
   --cmake .runtime/build-tools/bin/cmake \
   --ninja .runtime/build-tools/bin/ninja
@@ -47,11 +47,11 @@ The source build produces `macos/dist/Koma.app` and uses the bundle identifier `
 
 Open an image folder, configure the provider, endpoint, optional key and model, then process a page or folder. Use the bottom bar to switch between original or enhanced image, text boxes and Chinese rendering. The zoom menu can fit the whole page, and clicking the page number opens chapter thumbnails. The dialogue pane is collapsible. Drag the divider to resize the dialogue pane. Expand **Typesetting** (`排版`) for the selected dialogue to change its font, size and direction. **Reflow page** (`重排本页`) uses saved translations. Unsaved drafts survive dialogue and page switches during the current session. Save edits before retranslating an entry. Batch processing protects saved manual translations.
 
-Use **Processing settings** (`处理设置`) in the top toolbar to choose enhancement, translation mode, provider and model. **Enhance chapter** applies the current settings to the folder and uses MetalFX when pre-enhancement is off. Changing enhancement settings reuses OCR, translations and manual edits within the selected translation mode. See the [upscaling guide in Chinese](../docs/macos-super-resolution.md).
+Use **Processing settings** (`处理设置`) in the top toolbar to choose enhancement, translation mode, provider and model. **Enhance chapter** applies the current settings to the folder and uses MetalFX when pre-enhancement is off. Changing enhancement settings reuses OCR, translations and manual edits within the selected translation mode. See the [upscaling guide in Chinese](../docs/architecture/macos-super-resolution.md).
 
 Open **Page diagnostics** (`本页诊断`) at the bottom to see the image's pixel dimensions and the upscaling, OCR, translation and layout status. Click a flagged dialogue to jump to its editor. The panel can also reveal the local log in Finder.
 
-When a box looks like blank space or screentone, the reader pauses translation and rendering for that box. Check the source image and select **Confirm as text** (`确认为文字，恢复处理`) in the dialogue pane to resume. See the [Mac workflow audit (Chinese)](../docs/macos-flow-audit.md) for the save, cancellation and export regression checks.
+When a box looks like blank space or screentone, the reader pauses translation and rendering for that box. Check the source image and select **Confirm as text** (`确认为文字，恢复处理`) in the dialogue pane to resume. See the [Mac workflow audit (Chinese)](../docs/records/macos-flow-audit.md) for the save, cancellation and export regression checks.
 
 ### Correct missed text and move a translation
 
@@ -138,10 +138,10 @@ In a public checkout, run the model process protocol tests without real model we
 macos/.venv/bin/python scripts/check_regressions.py
 ```
 
-After preparing native dependencies, run the Rust unit tests with `python3 tools/rust_migration/cargo.py test`.
+After preparing native dependencies, run the Rust unit tests with `python3 tools/core/cargo.py test`.
 
-The November 8, 2026 migration validation covered 35 real OCR pages, pixel-identical rendering of 244 existing translations, simulated translation, controller and window flows, restart cache reuse and application startup. See the [root results](../README.en.md), [full report](../docs/rust-core-validation.md) and [core tools](../core/README.md).
+The November 8, 2026 migration validation covered 35 real OCR pages, pixel-identical rendering of 244 existing translations, simulated translation, controller and window flows, restart cache reuse and application startup. See the [root results](../README.en.md), [full report](../docs/architecture/rust-core-validation.md) and [core tools](../core/README.md).
 
 With the local test files in place, `macos/.venv/bin/python scripts/check_regressions.py --local --native --swift` runs the shared backend, macOS Python, native differential and Swift regression suites. See the [development guide](../docs/development.en.md) for the files each option requires. Historical corpus, model and screenshot acceptance scripts have been removed; their results remain historical evidence.
 
-The [November 7 vision report](../docs/macos-vision-1209806-2026-11-07.md) covers the older Python implementation with Keychain and white overlays.
+The [November 7 vision report](../docs/records/macos-vision-1209806-2026-11-07.md) covers the older Python implementation with Keychain and white overlays.

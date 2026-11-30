@@ -59,7 +59,7 @@
 
 ## 验证方式
 
-`macos/tools/review_chapter.py` 使用阅读器同一份 SwiftUI 排版和绘制代码逐页导出图片。检查每个字形连同描边的边界、文字完整性、修补蒙版外像素，并对比原图和翻译缓存的 SHA-256。生成图片仍须逐页目视检查。
+历史验收脚本 `review_chapter.py` 使用阅读器同一份 SwiftUI 排版和绘制代码逐页导出图片。检查每个字形连同描边的边界、文字完整性、修补蒙版外像素，并对比原图和翻译缓存的 SHA-256。生成图片仍须逐页目视检查。
 
 本地对比图片与逐字检查数据位于 `macos/.runtime/full-chapter-review/`。这批图片是私人本地检查材料，不加入 Git。自动检查不能证明没有 OCR 漏检、语义错误或纹理重建痕迹。
 
@@ -101,4 +101,4 @@
 | 修改译文后正确替换、换页不串页 | `flow/flow.json` 的 6 组真实 Reader / ContentView 流程检查通过 |
 | oMLX 地址、Key 本地固定 | 本机 `config.json` 存在，oMLX 地址/Key/模型均已保存，权限 `0600`；配置持久化测试通过，当前读取路径不使用钥匙串 |
 
-阅读流程检查源代码为 `macos/tools/ReaderFlowReview.swift`。使用 `-D KOMA_REVIEW_HARNESS -parse-as-library`，与 `macos/Sources/*.swift` 一起编译为单独的 AppKit 应用包，通过 `open -n <检查应用.app> --args <仓库绝对路径> <35页图片目录> <独立输出目录>` 启动。正常应用没有定义该标记，入口和默认配置路径不变。
+阅读流程检查源代码为 历史验收程序 `ReaderFlowReview.swift`。使用 `-D KOMA_REVIEW_HARNESS -parse-as-library`，与 `macos/Sources/*.swift` 一起编译为单独的 AppKit 应用包，通过 `open -n <检查应用.app> --args <仓库绝对路径> <35页图片目录> <独立输出目录>` 启动。正常应用没有定义该标记，入口和默认配置路径不变。

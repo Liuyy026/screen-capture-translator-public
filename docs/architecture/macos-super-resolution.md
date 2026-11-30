@@ -14,15 +14,15 @@ macOS 阅读器可用 MetalFX 或 Real-CUGAN 生成增强图，供阅读、视�
 - 「增强原文」显示增强后的页面。「中文」按当前底图尺寸绘制这页已有的译文。
 - 切换后端、尺寸或预设会复用同一原图在当前翻译方式下的识别、译文、手改和保留原框设置。
 - 底部「本页诊断」显示当前图像的宽 × 高（px），以及超分、识别、翻译和回填的状态。点击有问题的对白可定位右侧编辑框。
-- 「整章超分」按当前设置生成整章增强图片。前置增强关闭时，整章超分和「导出漫画」均使用 MetalFX。导出使用已有译文，并保留指定页面的章节页码。参见[导出操作](../macos/README.md#导出漫画)。
+- 「整章超分」按当前设置生成整章增强图片。前置增强关闭时，整章超分和「导出漫画」均使用 MetalFX。导出使用已有译文，并保留指定页面的章节页码。参见[导出操作](../../macos/README.md#导出漫画)。
 - 停止按钮覆盖页面增强及处理队列。失败时保留原图并说明错误，不静默切换后端。
 
 此版本不提供后置增强，不把两次超分串联使用。原图文件始终只读。
 
 ## 文件与运行依赖
 
-- `macos/tools/MetalFXUpscaler.swift` → `macos/.build/koma-sr-metalfx`。
-- `macos/tools/RealCUGANUpscaler.swift` → `macos/.build/koma-sr-realcugan`，调用原生 arm64 ncnn/MoltenVK 程序。
+- `macos/Helpers/MetalFXUpscaler.swift` → `macos/.build/koma-sr-metalfx`。
+- `macos/Helpers/RealCUGANUpscaler.swift` → `macos/.build/koma-sr-realcugan`，调用原生 arm64 ncnn/MoltenVK 程序。
 - `core/src/super_resolution.rs` 管理统一协议、尺寸、缓存、输出校验、超时与取消；Rust 在 OCR 前选择有效图。
 - `macos/scripts/build.sh` 构建两套 helper 和 `macos/dist/Koma.app`。Real-CUGAN 资源缺失不影响编译，但能力检查会显示不可用。
 - 首次准备 Real-CUGAN 可运行 `bash macos/scripts/prepare_realcugan.sh`。脚本校验发行包的 SHA256，并把引擎和模型放在当前仓库的 `.runtime/super-resolution/realcugan/`。
@@ -37,7 +37,7 @@ Real-CUGAN 分块使用精确的全图特征同步（`-c 1`），减少粗略同
 
 2026-11-09 已将源码版快速 PNG 编码同步到本仓库的 Mac Rust 候选版。它把中间 PNG 的行滤波固定为 0，继续使用无损 DEFLATE。helper 优先读取 `.runtime/super-resolution/realcugan/fast-png/` 中的引擎和 models-se；未准备快速引擎的 checkout 使用 20220728 发行包。设置 `KOMA_REALCUGAN_ROOT` 可以明确指定包含引擎和 models-se 的目录（例如原发行包目录）。发行包和模型留在原路径。
 
-- 源码开关见 [上游补丁](../macos/patches/realcugan-fast-png.patch)，[构建脚本](../macos/scripts/build_realcugan_source.sh)分别编译基线与优化版。复现此次结果使用 Vulkan SDK 1.2.162.0、静态 OpenMP 11 和 macOS 11 部署目标。本机已将静态库与头文件放入 `.runtime/super-resolution/realcugan/source-build/`。
+- 源码开关见 [上游补丁](../../macos/patches/realcugan-fast-png.patch)，[构建脚本](../../macos/scripts/build_realcugan_source.sh)分别编译基线与优化版。复现此次结果使用 Vulkan SDK 1.2.162.0、静态 OpenMP 11 和 macOS 11 部署目标。本机已将静态库与头文件放入 `.runtime/super-resolution/realcugan/source-build/`。
 - 完成本地验证后，把构建输出的 `fast/realcugan-ncnn-vulkan` 放入运行资源的 `fast-png/`，并让其中的 `models-se` 指向原发行包的模型目录。运行 `macos/scripts/build_realcugan.sh` 构建 helper 并检查当前选中的引擎 SHA256。本机已完成该步骤，运行资源的 `fast-png/manifest.json` 记录编译来源和校验值。
 - 独立副本的七组 `standard`、128 分块对照中，纯编码耗时减少 5.9%–11.9%，整页耗时减少 1.9%–8.2%。七组输出与原发行版逐像素一致，最终 PNG 文件哈希也一致。主项目本地同步验收与独立计时报告见 `.runtime/super-resolution/realcugan/fast-png-sync-review/`。
 - 引擎和 helper 身份参与图片缓存键，新版会生成对应的增强图片。增强过程中切换运行资源时，该次请求会要求重试。
@@ -83,7 +83,7 @@ GB/MB 使用十进制字节。达到上限不清理；超过时按最近使用�
 复现新增资源管理验证：
 
 ```sh
-python3 tools/rust_migration/cargo.py test --quiet
+python3 tools/core/cargo.py test --quiet
 PYTHONDONTWRITEBYTECODE=1 macos/.venv/bin/python tools/super_resolution/verify_cache_policy.py \
   --root "$PWD" --input /absolute/low-resolution-page.png \
   --output /absolute/new-policy-review --lock /absolute/gpu-test.lock
@@ -122,7 +122,7 @@ PYTHONDONTWRITEBYTECODE=1 macos/.venv/bin/python tools/super_resolution/verify_t
 
 整合测试的翻译服务是本地固定回复，不连接共享 oMLX/Ollama，不代表语言模型翻译质量通过。真实 OCR 与背景模型参与，固定译文仅用于验证端到端传递、清字与排版。
 
-独立交付还验证了原有 35 页流程、请求取消与进程树回收、快速切页、缓存损坏修复、方向处理、资源缺失等，详情见 [MetalFX 交接](super-resolution-metalfx-handoff.md) 与 [Real-CUGAN 交接](super-resolution-realcugan-handoff.md)。
+独立交付还验证了原有 35 页流程、请求取消与进程树回收、快速切页、缓存损坏修复、方向处理、资源缺失等，详情见 [MetalFX 交接](../records/super-resolution-metalfx-handoff.md) 与 [Real-CUGAN 交接](../records/super-resolution-realcugan-handoff.md)。
 
 ## 早期效果与耗时
 
@@ -145,15 +145,17 @@ PYTHONDONTWRITEBYTECODE=1 macos/.venv/bin/python tools/super_resolution/verify_t
 
 在仓库根目录执行，输出目录应选新的独立目录：
 
+历史脚本取自 [精简前的源码](https://github.com/Liuyy026/screen-capture-translator-public/tree/75c7276a93f1d6a55ff09592cf1b2dbd3aede91f)。将 `HISTORICAL_CORE_TOOLS` 设为该版本中 `cargo.py` 所在目录的绝对路径。
+
 ```sh
 zsh macos/scripts/build.sh
-python3 tools/rust_migration/cargo.py test --quiet
+python3 tools/core/cargo.py test --quiet
 PYTHONDONTWRITEBYTECODE=1 macos/.venv/bin/python tools/super_resolution/verify_integrated_helpers.py \
   --root "$PWD" --source /absolute/source.webp --output /absolute/new-helper-review --lock /absolute/gpu-test.lock
 PYTHONDONTWRITEBYTECODE=1 macos/.venv/bin/python tools/super_resolution/verify_front_pipeline.py \
   --root "$PWD" --input '/absolute/new-helper-review/输入 页面 高540.png' \
   --output /absolute/new-flow-review --lock /absolute/gpu-test.lock
-PYTHONDONTWRITEBYTECODE=1 python3 tools/rust_migration/run_sr_review.py \
+PYTHONDONTWRITEBYTECODE=1 python3 "$HISTORICAL_CORE_TOOLS/run_sr_review.py" \
   --flow /absolute/new-flow-review --runtime-subdir runtime \
   --image '/absolute/new-helper-review/输入 页面 高540.png' --output /absolute/new-window-review \
   --engines metalfx,realcugan,off --axis height --lock /absolute/gpu-test.lock

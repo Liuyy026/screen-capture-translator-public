@@ -26,7 +26,7 @@ def main():
     parser.add_argument('--core', type=Path, default=built_core(), help='Path to a built koma-core')
     args = parser.parse_args()
     if not args.core or not args.core.is_file():
-        parser.error('Build koma-core with tools/rust_migration/cargo.py build or pass --core.')
+        parser.error('Build koma-core with tools/core/cargo.py build or pass --core.')
     files = sorted(args.cache_dir.glob('*.json'))
     changed = 0
     for entry in files:

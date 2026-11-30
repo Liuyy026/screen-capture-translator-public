@@ -13,7 +13,7 @@
 ```sh
 python3 -m venv .runtime/build-tools
 .runtime/build-tools/bin/python -m pip install cmake==3.31.6 ninja==1.11.1.4
-python3 tools/rust_migration/build_opencv.py \
+python3 tools/core/build_opencv.py \
   --directory .runtime/native-deps \
   --cmake .runtime/build-tools/bin/cmake \
   --ninja .runtime/build-tools/bin/ninja
@@ -66,12 +66,12 @@ open macos/dist/Koma.app
 3. 底部切换「原图 / 文字框 / 中文」和缩放比例。开启超分时，「原图」显示为「增强原文」。「适合窗口」会完整显示整页。点击页码展开缩略图，也可用两侧箭头翻页。
 4. 在右侧对白栏编辑选中的文本，点击「保存修改」写入缓存。切换对白或翻页会保留本次运行中的草稿。只修改日文会清除旧译文，同时修订日文和中文会一并保存。
 5. 重新翻译单句前先保存编辑，再点击「重新翻译」。底部「对白」按钮可收起或展开对白栏。可拖动左侧分隔线调整对白栏宽度。选中对白后，展开「排版」调整字体、字号和方向。「重排本页」沿用已保存的译文。
-6. 顶部「处理设置」可选择超分、翻译方式、服务和模型。「整章超分」按当前设置处理整个文件夹，前置增强关闭时使用 MetalFX。切换超分设置会复用本翻译方式下的识别、译文和手改记录。参见[超分说明](../docs/macos-super-resolution.md)。
+6. 顶部「处理设置」可选择超分、翻译方式、服务和模型。「整章超分」按当前设置处理整个文件夹，前置增强关闭时使用 MetalFX。切换超分设置会复用本翻译方式下的识别、译文和手改记录。参见[超分说明](../docs/architecture/macos-super-resolution.md)。
 7. 打开底部「本页诊断」，查看图像实际像素尺寸及超分、识别、翻译和回填状态。点击异常对白可定位到编辑区，也可从这里在访达中找到本机日志。
 
 仓库根目录 `samples/` 中的两张原创 WebP 测试图包含横排和竖排日文，可用于检查流程，不代表真实漫画上的识别准确率。
 
-疑似网点或空白的识别框会暂停翻译与回填。可在「本页诊断」定位，核对原图后，在对白栏点击「确认为文字，恢复处理」。保存、停止处理、恢复旧译文和广色域导出的修复记录见[Mac 流程检查](../docs/macos-flow-audit.md)。
+疑似网点或空白的识别框会暂停翻译与回填。可在「本页诊断」定位，核对原图后，在对白栏点击「确认为文字，恢复处理」。保存、停止处理、恢复旧译文和广色域导出的修复记录见[Mac 流程检查](../docs/records/macos-flow-audit.md)。
 
 ### 本作译名
 
@@ -133,9 +133,9 @@ Swift 的 `NativeCoreService.swift` 通过 JSONL 管道连接 `core/target/relea
 macos/.venv/bin/python scripts/check_regressions.py
 ```
 
-准备好原生依赖后，可用 `python3 tools/rust_migration/cargo.py test` 运行 Rust 单元测试。
+准备好原生依赖后，可用 `python3 tools/core/cargo.py test` 运行 Rust 单元测试。
 
-2026-11-08 的迁移验收覆盖 35 页真实 OCR 与像素对照、模拟 HTTP 流程、控制器及实际窗口。数字与计时口径见[验收报告](../docs/rust-core-validation.md)，当前回归入口见[核心说明](../core/README.md)。私人漫画、缓存及 `.runtime/rust-migration/pages.json` 未提交，克隆仓库不附带这套 35 页测试数据。
+2026-11-08 的迁移验收覆盖 35 页真实 OCR 与像素对照、模拟 HTTP 流程、控制器及实际窗口。数字与计时口径见[验收报告](../docs/architecture/rust-core-validation.md)，当前回归入口见[核心说明](../core/README.md)。私人漫画、缓存及 `.runtime/rust-migration/pages.json` 未提交，克隆仓库不附带这套 35 页测试数据。
 
 ## 翻译服务：Ollama / oMLX
 
@@ -162,7 +162,7 @@ macos/.venv/bin/python scripts/check_regressions.py
 }
 ```
 
-切换服务后重新生成机器译文，手改译文继续保留。操作、CLI 参数和真实样例记录见[接入与验证说明](../docs/omlx-integration-2026-11-07.md)；该历史记录中的钥匙串说明已由上述本地配置方案替代。
+切换服务后重新生成机器译文，手改译文继续保留。操作、CLI 参数和真实样例记录见[接入与验证说明](../docs/records/omlx-integration-2026-11-07.md)；该历史记录中的钥匙串说明已由上述本地配置方案替代。
 
 如果本地有 `macos/tests/ConnectionConfigTests.swift`，可直接检查连接配置，无需启动应用或模型。
 
@@ -188,7 +188,7 @@ macos/.build/connection-config-tests
 
 视觉结果保存到 `~/Library/Application Support/KomaReaderRust/pages/vision-v1/`，普通结果仍在 `pages/`。两种模式单独保存编辑；首次建立视觉结果时，可复用普通模式已有 OCR 和手动译文，后续修改不自动跨模式同步。图片长边最多 1775 像素；当前仍依赖 OCR 找框，漏检文字、拟声词不会自动补框。视觉模式不保证比普通翻译更准确，也不保证模型不会拒译。
 
-视觉翻译实现位于 `core/src/vision_pipeline.rs`、`vision_image.rs` 和 `vision_decode.rs`，由 Rust 完成请求、编码及保存。[早期真实模型试用记录](../docs/macos-vision-1209806-2026-11-07.md)保留当时的 Python/钥匙串/白底方案，不代表当前实现。Rust 迁移使用确定的模拟回复做流程对照，没有重新进行真实语言模型质量评测。
+视觉翻译实现位于 `core/src/vision_pipeline.rs`、`vision_image.rs` 和 `vision_decode.rs`，由 Rust 完成请求、编码及保存。[早期真实模型试用记录](../docs/records/macos-vision-1209806-2026-11-07.md)保留当时的 Python/钥匙串/白底方案，不代表当前实现。Rust 迁移使用确定的模拟回复做流程对照，没有重新进行真实语言模型质量评测。
 
 ## 中文气泡排版
 

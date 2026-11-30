@@ -78,7 +78,7 @@ Clients using the same oMLX server share models. Unloading a model can interrupt
 - The macOS reader supports single-page and chapter processing, individual retranslation, source and translation editing, and manual-edit protection. The bottom bar offers display modes, zoom, chapter thumbnails and page diagnostics for upscaling, OCR, translation and layout.
 - Choose **Keep original bubble** in the dialogue editor to skip translation and typesetting for the detected bubble. Choose **Translate this bubble** to resume processing.
 - **Export manga** saves the whole chapter or selected pages as local PNGs with their original chapter page numbers. Choose the destination and folder name. See the [macOS export guide](macos/README.en.md#export-manga).
-- MetalFX and Real-CUGAN can upscale to 2560 or 3840 pixels by long edge or height. Changing enhancement settings reuses OCR, translations and manual edits within the selected translation mode. Real-CUGAN uses exact full-image feature synchronization to reduce color casts in dense screentones. See the [upscaling guide in Chinese](docs/macos-super-resolution.md).
+- MetalFX and Real-CUGAN can upscale to 2560 or 3840 pixels by long edge or height. Changing enhancement settings reuses OCR, translations and manual edits within the selected translation mode. Real-CUGAN uses exact full-image feature synchronization to reduce color casts in dense screentones. See the [upscaling guide in Chinese](docs/architecture/macos-super-resolution.md).
 - Separate text and vision caches; proposed OCR corrections require manual confirmation.
 - Horizontal Chinese text wraps to the bubble contour using measured glyph widths, including long sentences in irregular or connected bubbles. Automatic layout can choose vertical text for tall, narrow regions. You can also set the direction for a chapter or an individual dialogue.
 - Pixel masks and local background restoration replace broad white strips; narration is grouped in reading order.
@@ -108,7 +108,7 @@ The remaining 15 blocks follow existing skip/preservation rules. Original image 
 
 First generation is about 2.1× faster in this run. Gains include persistent processes and cache reuse, not just language choice. Timing excludes UI drawing; OS file caches were not forcibly cleared. **These are display measurements, not OCR/LLM inference speed or translation-quality improvements.** Memory measurements use different methods and do not establish lower memory usage; resident models retain memory.
 
-See the [validation report](docs/rust-core-validation.md), [migration record](docs/rust-core-migration.md) and [November 7–8 progress](进度汇总/07_填充修复与Rust重构_2026-11-08/当前进度_2026-11-08.md) for methods and evidence from the migration build.
+See the [validation report](docs/architecture/rust-core-validation.md), [migration record](docs/architecture/rust-core-migration.md) and [November 7–8 progress](docs/history/进度汇总/07_填充修复与Rust重构_2026-11-08/当前进度_2026-11-08.md) for methods and evidence from the migration build.
 
 ## Limits and repository layout
 
@@ -119,17 +119,17 @@ Manual box editing, cross-page character memory, glossaries, ZIP/PDF input and r
 ```text
 core/                   Rust core, native bridge and Python model adapter
 macos/                  Swift UI, app build and model environment
-tools/rust_migration/    Build tools and offline core regressions
+tools/core/    Build tools and offline core regressions
 scripts/                Model preparation, cache migration and regression runner
 docs/                   Architecture, migration and validation
-进度汇总/                Current progress and dated historical records
+docs/history/进度汇总/                Current progress and dated historical records
 ```
 
 Upstream components include [Mokuro](https://github.com/kha-white/mokuro), [Manga OCR](https://github.com/kha-white/manga-ocr), [Comic Text Detector](https://github.com/dmMaze/comic-text-detector), [IOPaint / Anime LaMa](https://github.com/Sanster/IOPaint), [OpenCV](https://github.com/opencv/opencv) and [Ollama](https://github.com/ollama/ollama), under their respective licenses. See [native third-party notices](core/THIRD_PARTY.md) for image compatibility code and the Pillow license. Weights and dependencies are not included in Git.
 
 ## Manga translation benchmark
 
-In a 95-page FH benchmark, the image worker peaked at 2.60 GiB during export, down from 14.14 GiB. With translations held fixed, all 95 output images matched pixel for pixel. [Chapter processing and export measurements (Chinese)](docs/fh-benchmark-2026-11-26.md)
+In a 95-page FH benchmark, the image worker peaked at 2.60 GiB during export, down from 14.14 GiB. With translations held fixed, all 95 output images matched pixel for pixel. [Chapter processing and export measurements (Chinese)](docs/records/fh-benchmark-2026-11-26.md)
 
 Japanese-to-Chinese translation on a Mac Studio (M5 Max, 64 GB) with Koma v0.22, macOS 27.0.1 and oMLX 0.7.3, tested on November 21, 2026. The two 4-bit models were `Qwen3.5-9B-The-Defiant-Fable-Uncensored-Heretic-MLX-4bit` (9B) and `Qwen3.8-27B-Uncensored-MLX-4bit` (27B).
 

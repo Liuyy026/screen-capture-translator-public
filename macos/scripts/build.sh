@@ -2,9 +2,9 @@
 set -euo pipefail
 cd "${0:A:h:h}"
 APP_BUNDLE="${KOMA_BUILD_APP:-dist/Koma.app}"
-python3 ../tools/rust_migration/cargo.py build --release
+python3 ../tools/core/cargo.py build --release
 mkdir -p .build
-xcrun swiftc -O -target arm64-apple-macosx14.0 tools/MetalFXUpscaler.swift -o .build/koma-sr-metalfx -framework Metal -framework MetalFX -framework CoreImage -framework ImageIO
+xcrun swiftc -O -target arm64-apple-macosx14.0 Helpers/MetalFXUpscaler.swift -o .build/koma-sr-metalfx -framework Metal -framework MetalFX -framework CoreImage -framework ImageIO
 bash scripts/build_realcugan.sh
 mkdir -p "$APP_BUNDLE/Contents/"{MacOS,Resources}
 xcrun swiftc -O -target arm64-apple-macosx14.0 -parse-as-library Sources/*.swift -o "$APP_BUNDLE/Contents/MacOS/KomaRustReader" -framework SwiftUI -framework AppKit -framework CryptoKit -framework Security

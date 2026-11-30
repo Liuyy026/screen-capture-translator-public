@@ -20,13 +20,13 @@ Koma-macOS/
 │   ├── native/  resources/  LICENSES/  THIRD_PARTY.md  README.md
 ├── macos/                         # macOS 应用外壳（SwiftUI）+ 打包
 │   ├── Sources/                   # 见 A3（改为分子目录）
-│   ├── Helpers/                   # ← 原 macos/tools/（MetalFX、RealCUGAN 辅助可执行程序）
+│   ├── Helpers/                   # ← 打包时编译（MetalFX、RealCUGAN 辅助可执行程序）
 │   ├── Resources/  patches/  release/  scripts/
 │   ├── requirements.txt  requirements.lock
 │   └── 启动.command  安装.command
 ├── scripts/                       # 用户/安装/发布会调用的入口脚本（内容不变）
 ├── tools/
-│   └── core/                      # ← 原 tools/rust_migration/（cargo 封装、OpenCV 构建、verify_*）
+│   └── core/                      # ← 核心工具（cargo 封装、OpenCV 构建、verify_*）
 ├── docs/
 │   ├── development.md / .en.md    # 开发说明，留在 docs 根目录
 │   ├── architecture/              # 长期有效的设计文档
@@ -37,7 +37,7 @@ Koma-macOS/
 │   │   └── fh-benchmark-2026-11-26.md, macos-*-2026-11-*.md, omlx-integration-2026-11-07.md,
 │   │       structure-evaluation-2026-09-14.md, macos-flow-audit.md,
 │   │       super-resolution-metalfx-handoff.md, super-resolution-realcugan-handoff.md
-│   ├── history/进度汇总/           # ← 原根目录 进度汇总/
+│   ├── history/进度汇总/           # ← 原根目录的进度汇总
 │   └── licenses/
 └── samples/
 ```
@@ -46,9 +46,9 @@ Koma-macOS/
 
 | 改动 | 原因 |
 |---|---|
-| `tools/rust_migration` → `tools/core` | 迁移已经完成，里面放的是长期使用的核心构建和回归工具，名字已经不准确 |
-| `macos/tools` → `macos/Helpers` | 避免和根目录 `tools/`（开发工具）混淆；它们是随应用打包的辅助程序 |
-| `进度汇总/` → `docs/history/进度汇总/` | 根目录只留源码和入口 |
+| 核心迁移工具归入 `tools/core` | 迁移已经完成，里面放的是长期使用的核心构建和回归工具，名字已经不准确 |
+| 应用辅助程序归入 `macos/Helpers` | 避免和根目录 `tools/`（开发工具）混淆；它们是随应用打包的辅助程序 |
+| 进度归档移至 `docs/history/进度汇总/` | 根目录只留源码和入口 |
 | `docs/` 分成 `architecture/` 和 `records/` | 区分长期规则和一次性记录 |
 
 **明确不改（非目标）：**
@@ -204,7 +204,7 @@ macos/Sources/
 ### 全量验证 V
 
 ```sh
-python3 tools/core/cargo.py build --release          # B1 之前写 tools/rust_migration/cargo.py
+python3 tools/core/cargo.py build --release
 python3 tools/core/cargo.py test
 macos/.venv/bin/python -m unittest discover -s core/python -p 'test_*.py'
 zsh macos/scripts/build.sh                           # Swift 应用完整构建
@@ -222,10 +222,10 @@ macos/.venv/bin/python scripts/check_regressions.py --native
 
 ### B1. 外层（只移动，不改代码逻辑）
 
-1. `git mv tools/rust_migration tools/core`。更新所有引用：`macos/scripts/build.sh`（`../tools/rust_migration/cargo.py`）、`scripts/check_regressions.py`（`sys.path` 和 `verify_*.py` 的路径）、`scripts/migrate_structure.py`、`tools/core/fixtures.py`、`tools/core/verify_sr_cancellation.py`、`core/README.md`、`README*.md`、`macos/README*.md`、`docs/*.md`。
-2. `git mv macos/tools macos/Helpers`。更新 `macos/scripts/build.sh`、`macos/scripts/build_realcugan.sh` 和相关文档。
-3. 重排 docs：按 A1 移到 `docs/architecture/` 和 `docs/records/`，把 `进度汇总/` 移到 `docs/history/进度汇总/`，并修正所有 Markdown 相对链接。
-4. `git grep -nE 'rust_migration|macos/tools|进度汇总/'` 检查。**只允许 `docs/history/` 内部的历史记载里残留旧路径。**
+1. 用 `git mv` 把核心构建工具移到 `tools/core`。更新所有引用：`macos/scripts/build.sh`（`../tools/core/cargo.py`）、`scripts/check_regressions.py`（`sys.path` 和 `verify_*.py` 的路径）、`scripts/migrate_structure.py`、`tools/core/fixtures.py`、`tools/core/verify_sr_cancellation.py`、`core/README.md`、`README*.md`、`macos/README*.md`、`docs/*.md`。
+2. 用 `git mv` 把应用辅助程序移到 `macos/Helpers`。更新 `macos/scripts/build.sh`、`macos/scripts/build_realcugan.sh` 和相关文档。
+3. 重排 docs：按 A1 移到 `docs/architecture/` 和 `docs/records/`，把根目录的进度汇总移到 `docs/history/进度汇总/`，并修正所有 Markdown 相对链接。
+4. 用 `git grep` 检查旧的工具和归档路径。**只允许 `docs/history/` 内部的历史记载里残留旧路径。**
 5. 跑 V，然后提交。
 
 ### B2. Rust：纯搬迁（不改函数体）

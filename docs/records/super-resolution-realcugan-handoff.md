@@ -2,7 +2,7 @@
 
 完成日期：2026-11-08（Asia/Shanghai）。独立副本基线 d24a9325699d8b9102c354b46025ed42dce22996。
 
-> 2026-11-09 维护说明：本文记录当时的验收过程。三个 Real-CUGAN 阶段性脚本已从当前主分支移除，源码保留在 [52ca8ae 的 macOS 测试目录](https://github.com/Liuyy026/screen-capture-translator-public/tree/52ca8ae15c94f89a2e118db392fde9b303aac8a1/macos/tests)。下方旧命令仅用于历史追溯，需使用当时源码及素材；结果不代表当前版本已重新实测。当前检查入口见 [开发说明](development.md)。
+> 2026-11-09 维护说明：本文记录当时的验收过程。三个 Real-CUGAN 阶段性脚本已从当前主分支移除，源码保留在 [52ca8ae 的 macOS 测试目录](https://github.com/Liuyy026/screen-capture-translator-public/tree/52ca8ae15c94f89a2e118db392fde9b303aac8a1/macos/tests)。下方旧命令仅用于历史追溯，需使用当时源码及素材；结果不代表当前版本已重新实测。当前检查入口见 [开发说明](../development.md)。
 
 ## 交付范围与整合入口
 
@@ -10,7 +10,7 @@
 
 源码：
 
-- `macos/tools/RealCUGANUpscaler.swift`
+- `macos/Helpers/RealCUGANUpscaler.swift`
 - `macos/scripts/build_realcugan.sh`
 - `macos/scripts/prepare_realcugan.sh`、`realcugan_manifest.py`（Python 仅用于准备阶段的来源清单）
 - 历史验收脚本：`realcugan_review.py`、`realcugan_protocol_review.py`、`realcugan_cancel_review.py`（已移除，源码见页首固定版本链接）
