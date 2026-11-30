@@ -222,11 +222,22 @@ pub(super) fn source_canvas<'a>(page: &Value, image: &'a [u8]) -> Result<Cow<'a,
     Ok(Cow::Owned(encoded.to_vec()))
 }
 
-pub(super) fn rebase_ocr(page: &mut Value, original: &Path) -> Result<()> {
-    let original = imaging::decode_color(original)?;
+// The optional size is also the target canvas for mapping low-resolution
+// pages back from the enhanced detector input. Ordinary pages keep native ink.
+pub(super) fn enhanced_ocr_canvas(original: &Path, effective: &Path) -> Result<Option<Size>> {
+    if effective == original {
+        return Ok(None);
+    }
+    let size = imaging::decode_gray(original)?.size()?;
+    let short_edge = size.width.min(size.height);
+    let long_edge = size.width.max(size.height);
+    Ok((short_edge < 900 || long_edge < 1280).then_some(size))
+}
+
+pub(super) fn rebase_ocr(page: &mut Value, original: Size) -> Result<()> {
     let (width, height) = canvas(page).context("missing OCR size")?;
-    let sx = f64::from(original.cols()) / f64::from(width);
-    let sy = f64::from(original.rows()) / f64::from(height);
+    let sx = f64::from(original.width) / f64::from(width);
+    let sy = f64::from(original.height) / f64::from(height);
     for block in page["blocks"]
         .as_array_mut()
         .context("missing OCR blocks")?
@@ -247,8 +258,8 @@ pub(super) fn rebase_ocr(page: &mut Value, original: &Path) -> Result<()> {
             }
         }
     }
-    page["width"] = json!(original.cols());
-    page["height"] = json!(original.rows());
+    page["width"] = json!(original.width);
+    page["height"] = json!(original.height);
     Ok(())
 }
 
@@ -387,12 +398,30 @@ mod tests {
     }
 
     #[test]
+    fn ocr_enhancement_depends_on_both_native_edges_and_an_available_enhanced_image() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let original = dir.path().join("page.png");
+        let enhanced = dir.path().join("effective.png");
+        for (width, height, uses_enhanced) in [
+            (1280, 1807, false), (1807, 1280, false), (900, 1280, false),
+            (899, 1280, true), (1279, 900, true), (540, 720, true),
+        ] {
+            let pixels = Mat::new_rows_cols_with_default(height, width, opencv::core::CV_8UC1, Scalar::all(255.))?;
+            ensure!(imgcodecs::imwrite(original.to_str().unwrap(), &pixels, &Vector::new())?);
+            assert_eq!(enhanced_ocr_canvas(&original, &enhanced)?, uses_enhanced.then_some(Size::new(width, height)));
+            assert_eq!(enhanced_ocr_canvas(&original, &original)?, None);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn newly_enhanced_ocr_uses_original_width_and_height_independently() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let image = original_file(dir.path())?;
         let mut page = json!({"width":1037,"height":1440,
             "blocks":[{"id":"1","box":[0,720,1037,1440],"source":"原文"}]});
-        rebase_ocr(&mut page, &image)?;
+        let size = enhanced_ocr_canvas(&image, &dir.path().join("enhanced.png"))?.unwrap();
+        rebase_ocr(&mut page, size)?;
         assert_eq!(page["width"], 389);
         assert_eq!(page["height"], 540);
         assert_eq!(page["blocks"][0]["box"], json!([0.0, 270.0, 389.0, 540.0]));

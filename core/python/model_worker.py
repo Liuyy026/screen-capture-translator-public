@@ -12,9 +12,139 @@ import math
 import os
 from pathlib import Path
 import sys
+import unicodedata
 
 PROTOCOL = 1
 MAX_ARRAY_BYTES = 128 * 1024 * 1024
+
+
+def detect_page(detector, image, **options):
+    from comic_text_detector import inference
+    import cv2
+
+    height, width = image.shape[:2]
+    model_height, model_width = detector.input_size
+    scale = min(model_height / height, model_width / width)
+    if scale >= 0.5:
+        return detector(image, **options)
+
+    # Use CTD's original letterbox padding and tensor conversion after shrinking.
+    # Keep the source-sized image for CTD's coordinate mapping and mask refinement.
+    original = inference.preprocess_img
+
+    def preprocess(img, **preprocess_options):
+        size = (max(1, round(width * scale)), max(1, round(height * scale)))
+        resized = cv2.resize(img, size, interpolation=cv2.INTER_AREA)
+        values, _, pad_width, pad_height = original(resized, **preprocess_options)
+        return values, (scale, scale), pad_width, pad_height
+
+    # This worker handles one request at a time. Scope the override to this call.
+    inference.preprocess_img = preprocess
+    try:
+        return detector(image, **options)
+    finally:
+        inference.preprocess_img = original
+
+
+def text_characters(text):
+    return ''.join(char for char in unicodedata.normalize('NFKC', text) if char.isalnum())
+
+
+def recover_truncated_column(image, mask, blocks, block, polygon, text, recognize):
+    import cv2
+    import numpy as np
+    from PIL import Image
+
+    if block.language != 'ja' or not block.vertical:
+        return None
+    fragment = text_characters(text)
+    if not 2 <= len(fragment) <= 8:
+        return None
+    height, width = mask.shape
+    left, top, right, bottom = map(int, block.xyxy)
+    left, top = max(0, left), max(0, top)
+    right, bottom = min(width, right), min(height, bottom)
+    box_width, box_height = right - left, bottom - top
+    if (box_width <= 0 or not box_width <= box_height <= 4 * box_width
+            or not 1.6 * block.font_size <= box_width <= 4.5 * block.font_size):
+        return None
+
+    covered = np.zeros((box_height, box_width), dtype=np.uint8)
+    local = (polygon - [left, top]).astype(np.int32)
+    cv2.fillPoly(covered, [local], 1)
+    if np.mean(covered) >= 0.45:
+        return None
+    strong = mask[top:bottom, left:right] >= 76
+    outside = np.count_nonzero(strong & (covered == 0))
+    if outside < 0.045 * covered.size or outside < 0.30 * np.count_nonzero(strong):
+        return None
+
+    rectangle = [[left, top], [right, top], [right, bottom], [left, bottom]]
+    contour = np.asarray(rectangle, dtype=np.float32)
+    # Other blocks can already own ink inside this box. An overlapping line
+    # would be read a second time by whole-block recognition.
+    for neighbor in blocks:
+        if neighbor is block:
+            continue
+        nl, nt, nr, nb = neighbor.xyxy
+        if max(left, nl) >= min(right, nr) or max(top, nt) >= min(bottom, nb):
+            continue
+        for line in neighbor.lines_array(dtype=np.float32):
+            area = cv2.contourArea(line)
+            if area and cv2.intersectConvexConvex(contour, line)[0] >= 0.30 * area:
+                return None
+
+    whole = recognize(Image.fromarray(image[top:bottom, left:right]))
+    characters = text_characters(whole)
+    if (fragment not in characters or len(characters) < len(fragment) + 2
+            or len(characters) > 3 * math.ceil(box_height / block.font_size)):
+        return None
+    # A second crop with a small margin checks that the added text survives a
+    # slight change of framing before replacing the precise line reading.
+    pad = max(1, round(block.font_size * 0.08))
+    padded = image[max(0, top-pad):min(height, bottom+pad),
+                   max(0, left-pad):min(width, right+pad)]
+    if text_characters(recognize(Image.fromarray(padded))) != characters:
+        return None
+    return whole, rectangle
+
+
+def confirm_clipped_voicing(image, mask, polygon, text, recognize):
+    if not 2 <= len(text) <= 8:
+        return text
+    first = unicodedata.normalize('NFD', text[0])
+    if len(first) != 2 or first[1] not in ('\u3099', '\u309a'):
+        return text
+    import cv2
+    import numpy as np
+    from PIL import Image
+
+    left, top = polygon.min(axis=0).astype(int)
+    right, bottom = polygon.max(axis=0).astype(int)
+    if not np.all((polygon[:, 0] == left) | (polygon[:, 0] == right)):
+        return text
+    if not np.all((polygon[:, 1] == top) | (polygon[:, 1] == bottom)):
+        return text
+    height, width = mask.shape
+    pad = max(2, round((right - left) * 0.07))
+    if not (0 <= left < right <= width and 2 * pad <= top < bottom <= height):
+        return text
+    # The mask must show strokes extending above the beginning of this column.
+    leading = mask[top-2*pad:top+1, left:right] >= 76
+    if not np.all(np.count_nonzero(leading, axis=1) >= 2):
+        return text
+    _, stroke = cv2.connectedComponents(leading.astype(np.uint8))
+    if not (set(stroke[0]) & set(stroke[-1])) - {0}:
+        return text
+
+    def read(padding):
+        return recognize(Image.fromarray(image[top-padding:bottom, left:right]))
+
+    candidate = read(pad)
+    if candidate == first[0] + text[1:] and candidate == read(2 * pad):
+        polygon[polygon[:, 1] == top, 1] = top - pad
+        return candidate
+    return text
 
 
 class Models:
@@ -81,23 +211,46 @@ class Models:
         return self.loaded['recognizer']
 
     def ocr(self, request):
+        import cv2
+        from PIL import Image
+        from mokuro import __version__
+        from mokuro.manga_page_ocr import InvalidImage, MangaPageOcr
+        from mokuro.utils import imread
+
+        detector = self.detector()
+        recognize = self.recognizer()
         if 'ocr' not in self.loaded:
-            from mokuro.manga_page_ocr import MangaPageOcr
-            # Same model preprocessing and defaults as the frozen Mokuro pipeline.
-            engine = MangaPageOcr(disable_ocr=True)
-            engine.disable_ocr = False
-            engine.text_detector = self.detector()
-            engine.mocr = self.recognizer()
-            self.loaded['ocr'] = engine
-        raw = self.loaded['ocr'](str(self.path(request['image_path'])))
-        # Detector coordinates contain NumPy scalar types; normalize the wire
-        # representation without changing recognition or grouping semantics.
-        return {'version': raw['version'], 'img_width': int(raw['img_width']),
-                'img_height': int(raw['img_height']), 'blocks': [
-                    {'box': [float(n) for n in block['box']],
-                     'vertical': bool(block['vertical']), 'font_size': float(block['font_size']),
-                     'lines_coords': block['lines_coords'], 'lines': block['lines']}
-                    for block in raw['blocks']]}
+            self.loaded['ocr'] = MangaPageOcr(disable_ocr=True)
+        engine = self.loaded['ocr']
+        image = imread(str(self.path(request['image_path'])))
+        if image is None:
+            raise InvalidImage()
+        height, width = image.shape[:2]
+        mask, refined, blocks = detect_page(detector, image, refine_mode=1, keep_undetected_mask=True)
+        result = {'version': __version__, 'img_width': width, 'img_height': height, 'blocks': []}
+        for block in blocks:
+            polygons = block.lines_array()
+            limit = engine.max_ratio_vert if block.vertical else engine.max_ratio_hor
+            texts = []
+            for index in range(len(polygons)):
+                crops, _ = engine.split_into_chunks(image, refined, block, index, engine.text_height,
+                                                    limit, engine.anchor_window)
+                if block.vertical:
+                    crops = [cv2.rotate(crop, cv2.ROTATE_90_CLOCKWISE) for crop in crops]
+                text = ''.join(recognize(Image.fromarray(crop)) for crop in crops)
+                if block.vertical and block.language == 'ja' and len(polygons) > 1 and len(crops) == 1:
+                    text = confirm_clipped_voicing(image, mask, polygons[index], text, recognize)
+                texts.append(text)
+            coordinates = polygons.tolist()
+            if len(polygons) == 1:
+                recovered = recover_truncated_column(image, mask, blocks, block, polygons[0], texts[0], recognize)
+                if recovered is not None:
+                    text, rectangle = recovered
+                    coordinates, texts = [rectangle], [text]
+            result['blocks'].append({'box': [float(n) for n in block.xyxy], 'vertical': bool(block.vertical),
+                                     'font_size': float(block.font_size), 'lines_coords': coordinates,
+                                     'lines': texts})
+        return result
 
     def restore(self, request):
         import cv2
@@ -151,7 +304,7 @@ class Models:
             return {'loaded': sorted(self.loaded)}
         if operation == 'detect':
             image = self.read_array(request['image'])
-            raw, refined, _ = self.detector()(image, refine_mode=0, keep_undetected_mask=True)
+            raw, refined, _ = detect_page(self.detector(), image, refine_mode=0, keep_undetected_mask=True)
             return {'raw': self.write_array(request['raw_output'], raw),
                     'refined': self.write_array(request['refined_output'], refined)}
         if operation == 'ocr':

@@ -4,8 +4,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
-from model_worker import Models
+from model_worker import Models, confirm_clipped_voicing, detect_page, recover_truncated_column
 
 
 class ModelWorkerTests(unittest.TestCase):
@@ -36,6 +38,86 @@ class ModelWorkerTests(unittest.TestCase):
                     actual = convolution(*args, *flags)
                 self.assertEqual(shapes, [(38, 94), (38, 94), (14, 94)])
                 self.assertTrue(torch.equal(actual.view(torch.int32), expected.view(torch.int32)))
+
+    def test_only_heavy_detector_reduction_resizes_with_area(self):
+        import cv2
+        import numpy as np
+        from comic_text_detector import inference
+
+        class Detector:
+            input_size = (32, 32)
+
+            def __call__(self, image, **options):
+                return image, inference.preprocess_img(image, input_size=self.input_size), options
+
+        detector = Detector()
+        preprocess = Mock(side_effect=lambda image, **_: (image, (1, 1), 8, 0))
+        with patch.object(inference, 'preprocess_img', preprocess):
+            moderate = np.zeros((56, 42, 3), dtype=np.uint8)
+            _, (values, _, _, _), _ = detect_page(detector, moderate)
+            self.assertIs(values, moderate)
+
+            large = np.random.default_rng(5).integers(0, 255, (120, 90, 3), dtype=np.uint8)
+            image, (values, ratio, pad_width, pad_height), options = detect_page(detector, large, refine_mode=0)
+            self.assertIs(image, large)
+            self.assertEqual(options, {'refine_mode': 0})
+            np.testing.assert_array_equal(values, cv2.resize(large, (24, 32), interpolation=cv2.INTER_AREA))
+            self.assertEqual((ratio, pad_width, pad_height), ((32 / 120, 32 / 120), 8, 0))
+            self.assertIs(inference.preprocess_img, preprocess)
+
+            preprocess.side_effect = RuntimeError('preprocessing failed')
+            with self.assertRaisesRegex(RuntimeError, 'preprocessing failed'):
+                detect_page(detector, large)
+            self.assertIs(inference.preprocess_img, preprocess)
+
+    def test_truncated_column_needs_uncovered_ink_and_crop_agreement(self):
+        import numpy as np
+
+        block = SimpleNamespace(language='ja', vertical=True, xyxy=[10, 10, 50, 90], font_size=15)
+        line = np.array([[13, 18], [27, 18], [27, 47], [13, 47]])
+        image = np.full((100, 60, 3), 255, dtype=np.uint8)
+        mask = np.zeros((100, 60), dtype=np.uint8)
+        mask[18:47, 18:23] = 200
+        recognize = Mock(side_effect=['実際の見本文字！', '実際の見本文字'])
+        self.assertIsNone(recover_truncated_column(image, mask, [block], block, line, '見本', recognize))
+        recognize.assert_not_called()
+
+        mask[15:83, 36:40] = 200
+        assigned = SimpleNamespace(xyxy=[34, 15, 42, 83], lines_array=lambda dtype: np.array(
+            [[[34, 15], [42, 15], [42, 83], [34, 83]]], dtype=dtype))
+        self.assertIsNone(recover_truncated_column(image, mask, [block, assigned], block, line, '見本', recognize))
+        recognize.assert_not_called()
+
+        edge = SimpleNamespace(xyxy=[49, 15, 59, 83], lines_array=lambda dtype: np.array(
+            [[[49, 15], [59, 15], [59, 83], [49, 83]]], dtype=dtype))
+        recovered = recover_truncated_column(image, mask, [block, edge], block, line, '見本', recognize)
+        self.assertEqual(recovered, ('実際の見本文字！', [[10, 10], [50, 10], [50, 90], [10, 90]]))
+        self.assertEqual([call.args[0].size for call in recognize.call_args_list], [(40, 80), (42, 82)])
+        disagree = Mock(side_effect=['実際の見本文字！', '実物の見本文字！'])
+        self.assertIsNone(recover_truncated_column(image, mask, [block], block, line, '見本', disagree))
+
+        complete = np.array([[10, 10], [40, 10], [40, 90], [10, 90]])
+        no_retry = Mock()
+        self.assertIsNone(recover_truncated_column(image, mask, [block], block, complete, '見本', no_retry))
+        no_retry.assert_not_called()
+
+    def test_first_kana_voicing_only_changes_with_a_clipped_stroke(self):
+        import numpy as np
+
+        image = np.full((100, 70, 3), 255, dtype=np.uint8)
+        mask = np.zeros((100, 70), dtype=np.uint8)
+        line = np.array([[10, 20], [40, 20], [40, 85], [10, 85]])
+        recognize = Mock(return_value='カラス')
+        self.assertEqual(confirm_clipped_voicing(image, mask, line, 'ガラス', recognize), 'ガラス')
+        recognize.assert_not_called()
+
+        mask[16:22, 24:26] = 200
+        disagree = Mock(side_effect=['カラス', 'ガラス'])
+        self.assertEqual(confirm_clipped_voicing(image, mask, line, 'ガラス', disagree), 'ガラス')
+        different_text = Mock(return_value='カタス')
+        self.assertEqual(confirm_clipped_voicing(image, mask, line, 'ガラス', different_text), 'ガラス')
+        self.assertEqual(confirm_clipped_voicing(image, mask, line, 'ガラス', recognize), 'カラス')
+        self.assertEqual(line[:, 1].tolist(), [18, 18, 85, 85])
 
     def test_crop_calls_recognizer_directly_and_releases_it(self):
         import numpy as np

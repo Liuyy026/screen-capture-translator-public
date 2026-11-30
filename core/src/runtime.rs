@@ -146,8 +146,13 @@ fn review_ocr(page: &mut Value, image: &Path, cache: &Path) -> Result<bool> {
     // Processing can spend time on OCR and structure analysis. Verify the
     // current file before trusting a receipt, even when its path is unchanged.
     let original = read_page_image(image, cache)?;
+    review_ocr_bytes(page, &original, cache)
+}
+
+// The caller supplies the original bytes already verified against this cache.
+fn review_ocr_bytes(page: &mut Value, original: &[u8], cache: &Path) -> Result<bool> {
     crate::ocr_review::ensure_for_source(page, cache_source_digest(cache)?, |page| {
-        let pixels = page_source::source_canvas(page, &original)?;
+        let pixels = page_source::source_canvas(page, original)?;
         let color = crate::imaging::decode_bytes(&pixels, opencv::imgcodecs::IMREAD_COLOR)?;
         crate::imaging::color_to_gray(&color)
     })
@@ -218,6 +223,26 @@ impl Runtime{
         Ok(json!({"cache":cache,"page":page,"revision":revision,"layout_image":image}))
     }
 
+    async fn recognize_blocks(&self, original: &Path, effective: &Path) -> Result<Value> {
+        let canvas = page_source::enhanced_ocr_canvas(original, effective)?;
+        let image = if canvas.is_some() { effective } else { original };
+        let raw = self.models.lock().await.ocr(image).await?;
+        let mut page = ocr::assemble(&raw)?;
+        if let Some(size) = canvas {
+            page_source::rebase_ocr(&mut page, size)?;
+        }
+        Ok(page)
+    }
+
+    async fn new_ocr_page(&self, input: &Path, effective: &Path, cache: &Path) -> Result<Value> {
+        let mut page = self.recognize_blocks(input, effective).await?;
+        overlay::ensure(&mut page, Some(input))?;
+        structure::ensure(&mut page, Some(input))?;
+        crate::translation_cache::mark_automatic(&mut page);
+        review_ocr(&mut page, input, cache)?;
+        Ok(page)
+    }
+
     #[cfg(test)]
     pub async fn process_page(&self, source: &Path, settings: &crate::super_resolution::Settings, cache: &Path,
         options: &ProcessOptions<'_>, service: &TranslationService, observer: &mut impl Observer) -> Result<Value> {
@@ -262,35 +287,23 @@ impl Runtime{
                 && matches!(options.operation, "ocr" | "both");
             if complete_partial {
                 observer.progress("正在识别本页其余文字，已确认的选区将保留…")?;
-                let raw = self.models.lock().await.ocr(&effective).await?;
-                let mut detected = ocr::assemble(&raw)?;
-                if input != effective { page_source::rebase_ocr(&mut detected, input)?; }
+                let detected = self.recognize_blocks(input, &effective).await?;
                 manual_ocr::finish_partial_page(&mut page, &detected)?;
             }
             if options.mode == "text" || complete_partial {
                 if layout_image.is_some() { overlay::ensure(&mut page, layout_image)?; }
                 structure::ensure(&mut page, layout_image)?;
             }
+            let original = read_page_image(input, cache)?;
+            review_ocr_bytes(&mut page, &original, cache)?;
             page
         } else {
             observer.progress("正在自动寻找文字并识别日文，首次处理会稍慢…")?;
-            let mut models = self.models.lock().await;
-            let mut page = if input == effective {
-                ocr::recognize(input, &mut models).await?
-            } else {
-                let raw = models.ocr(&effective).await?;
-                let mut page = ocr::assemble(&raw)?;
-                page_source::rebase_ocr(&mut page, input)?;
-                overlay::ensure(&mut page, Some(input))?;
-                structure::ensure(&mut page, Some(input))?;
-                page
-            };
+            let page = self.new_ocr_page(input, &effective, cache).await?;
             ensure!(self.cache_for(source, options.mode)? == cache, "识别期间原文件发生变化，请重试");
-            crate::translation_cache::mark_automatic(&mut page);
             persistence::atomic_json(cache, &page)?;
             page
         };
-        review_ocr(&mut page, input, cache)?;
         if let Some((id, _)) = target.filter(|_| options.retry) {
             let block=page["blocks"].as_array_mut().context("invalid page blocks")?.iter_mut().find(|b|b["id"]==id).context("缓存中没有找到这条对白")?;
             ensure!(!keeps_original(block), "请恢复这个对话框的翻译后再重试。");
