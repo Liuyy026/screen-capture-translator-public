@@ -86,7 +86,7 @@ def main():
                     command += ['--image', ROOT/'samples/01.webp']
                 run(*command)
         if args.swift:
-            sources = sorted((ROOT/'macos/Sources').glob('*.swift'))
+            sources = sorted((ROOT/'macos/Sources').rglob('*.swift'))
             for test in swift_tests:
                 binary = output/test.stem
                 run('xcrun', 'swiftc', '-parse-as-library', '-D', 'KOMA_REVIEW_HARNESS',

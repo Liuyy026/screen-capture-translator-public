@@ -7,7 +7,7 @@ mkdir -p .build
 xcrun swiftc -O -target arm64-apple-macosx14.0 Helpers/MetalFXUpscaler.swift -o .build/koma-sr-metalfx -framework Metal -framework MetalFX -framework CoreImage -framework ImageIO
 bash scripts/build_realcugan.sh
 mkdir -p "$APP_BUNDLE/Contents/"{MacOS,Resources}
-xcrun swiftc -O -target arm64-apple-macosx14.0 -parse-as-library Sources/*.swift -o "$APP_BUNDLE/Contents/MacOS/KomaRustReader" -framework SwiftUI -framework AppKit -framework CryptoKit -framework Security
+xcrun swiftc -O -target arm64-apple-macosx14.0 -parse-as-library Sources/**/*.swift(N) -o "$APP_BUNDLE/Contents/MacOS/KomaRustReader" -framework SwiftUI -framework AppKit -framework CryptoKit -framework Security
 cp Resources/AppIcon.icns "$APP_BUNDLE/Contents/Resources/"
 python3 - "$APP_BUNDLE/Contents/Info.plist" <<'PY'
 from pathlib import Path
