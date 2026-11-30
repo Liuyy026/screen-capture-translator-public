@@ -64,6 +64,16 @@ fn chapter_references_follow_the_supplied_mapping_for_sparse_queues() -> Result<
 async fn execute(runtime:&Runtime,job:&Job,output:&mpsc::Sender<Value>,display_gate:&Semaphore)->Result<Value>{
     let r=&job.request;
     match required(r,"op")?{
+        "glossary_list" => Ok(serde_json::to_value(crate::glossary::list(Path::new(required(r, "chapter")?))?)?),
+        "glossary_save" | "glossary_remove" => crate::glossary::change(r, r["op"] == "glossary_remove").await,
+        "glossary_scan_page" => {
+            let settings = serde_json::from_value(r.get("super_resolution").cloned().unwrap_or(json!({})))?;
+            runtime.glossary_scan_page(Path::new(required(r, "image")?), required(r, "mode")?, &settings)
+        },
+        "glossary_apply" => {
+            let _activity = runtime.cache_policy.activity().await?;
+            runtime.glossary_apply(r).await
+        },
         "sr_capabilities"=>Ok(json!({"backends":[runtime.sr.capabilities("metalfx").await,runtime.sr.capabilities("realcugan").await]})),
         "cache_status"=>{runtime.maintain_cache().await;Ok(runtime.cache_policy.status())},
         "load_page"=>{
@@ -154,7 +164,9 @@ async fn run(runtime:Arc<Runtime>,mut job:Job,output:mpsc::Sender<Value>,registr
             _=job.cancel.changed()=>None,
             result=execute(&runtime,&request,&output,&display_gate)=>Some(result),
         };
-        if *job.cancel.borrow(){cancelled(&job.id)}else{match result{
+        let committed_page_change = matches!(job.request["op"].as_str(), Some("glossary_apply" | "glossary_save" | "glossary_remove"))
+            && result.as_ref().is_some_and(Result::is_ok);
+        if *job.cancel.borrow() && !committed_page_change {cancelled(&job.id)}else{match result{
             Some(Ok(value))=>json!({"id":job.id,"event":"result","result":value}),
             Some(Err(error))=>{
                 let mut message=error.to_string();
@@ -171,7 +183,9 @@ async fn run(runtime:Arc<Runtime>,mut job:Job,output:mpsc::Sender<Value>,registr
     if job.request["op"] == "ocr_crop_preview" || (job.request["op"] == "process" && job.request["operation"] != "enhance") {
         cleanup_ocr(&runtime).await;
     }
-    if job.request["op"] != "export_preflight" { runtime.maintain_cache().await; }
+    if !matches!(job.request["op"].as_str(), Some("export_preflight" | "glossary_list" | "glossary_scan_page" | "glossary_save" | "glossary_remove" | "glossary_apply")) {
+        runtime.maintain_cache().await;
+    }
     registry.lock().await.remove(&job.id);
     let _=output.send(reply).await;
 }

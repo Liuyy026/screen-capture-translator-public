@@ -80,16 +80,17 @@ pub(super) fn legacy_enhanced_page(
     sr_root: &Path,
     page_root: &Path,
     mode: &str,
-) -> Result<(Option<LegacyPage>, Option<String>)> {
+) -> Result<(Option<LegacyPage>, Option<String>, bool)> {
     let source_sha256 = cache
         .file_stem()
         .and_then(|stem| stem.to_str())
         .context("missing source hash")?;
     let legacy_root = page_root.join("enhanced-v1");
     if !plain_dir(&legacy_root) {
-        return Ok((None, None));
+        return Ok((None, None, false));
     }
     let mut original_size = None;
+    let mut unreadable = false;
     let mut best = None;
     let mut revisions = BTreeMap::new();
     let mut possible_exact = Vec::new();
@@ -126,14 +127,19 @@ pub(super) fn legacy_enhanced_page(
             continue;
         };
         let legacy = directory.join(format!("{output_sha256}.json"));
-        let Some(bytes) = bounded_bytes(&legacy, 16 * 1024 * 1024) else { continue };
+        let Some(bytes) = bounded_bytes(&legacy, 16 * 1024 * 1024) else {
+            unreadable |= fs::symlink_metadata(&legacy).is_ok_and(|m| !m.is_symlink());
+            continue;
+        };
         let Ok(page) = crate::persistence::parse_page(&bytes) else {
+            unreadable = true;
             continue;
         };
         let Some((width, height)) = canvas(&page) else {
             continue;
         };
         if identity["width"] != width || identity["height"] != height {
+            unreadable = true;
             continue;
         }
         let Ok(settings) = serde_json::from_value::<Settings>(identity["settings"].clone()) else {
@@ -187,7 +193,7 @@ pub(super) fn legacy_enhanced_page(
     });
     let unresolved = (!unresolved.is_empty()).then(|| serde_json::to_vec(&unresolved))
         .transpose()?.map(|bytes| format!("{:x}", Sha256::digest(bytes)));
-    Ok((best, unresolved))
+    Ok((best, unresolved, unreadable))
 }
 
 pub(super) fn source_canvas<'a>(page: &Value, image: &'a [u8]) -> Result<Cow<'a, [u8]>> {
@@ -333,7 +339,7 @@ mod tests {
         let settings = Settings { engine: "realcugan".into(), preset:preset.into(), ..Default::default() };
         let lookup = |effective| legacy_enhanced_page(Original::Path(&image), effective, Some(&settings),
             &cache, &root.join("sr"), &root.join("pages"), "text");
-        let (preview, unresolved) = lookup(None)?;
+        let (preview, unresolved, _) = lookup(None)?;
         let preview = preview.unwrap();
         assert!(preview.undecided && unresolved.is_none());
         let exact = lookup(Some(matched))?.0.unwrap();
@@ -343,9 +349,9 @@ mod tests {
         assert_ne!(exact.page, preview.page);
 
         fs::remove_dir_all(root.join("sr"))?;
-        let (known, unresolved) = lookup(None)?;
+        let (known, unresolved, _) = lookup(None)?;
         assert!(known.is_none() && unresolved.is_some());
-        let (_, no_enhancement) = legacy_enhanced_page(Original::Path(&image), None, Some(&Settings::default()),
+        let (_, no_enhancement, _) = legacy_enhanced_page(Original::Path(&image), None, Some(&Settings::default()),
             &cache, &root.join("sr"), &root.join("pages"), "text")?;
         assert!(no_enhancement.is_none());
         Ok(())

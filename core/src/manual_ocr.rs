@@ -203,7 +203,7 @@ fn apply_selection(page: &mut Value, request: &Value, bounds: Box4) -> Result<St
     block["ocr_confirmed"] = json!(true);
     block["error"] = json!("");
     let object = block.as_object_mut().unwrap();
-    for key in ["quality_warnings", "vision_source", "retranslation_error"] {
+    for key in ["quality_warnings", "vision_source", "retranslation_error", "glossary_verbatim"] {
         object.remove(key);
     }
     if let Some(translation) = translation {
@@ -483,7 +483,7 @@ mod tests {
         crate::translate_pipeline::record_failure(block, &json!("服务器离线"));
         assert_eq!(block["translation"], "旧机译");
         assert!(!ink::ready(block));
-        crate::translate_pipeline::accept_block(block, &json!("书店"), &config, false);
+        crate::translate_pipeline::accept_block(block, &json!("书店"), &config, false, &[]);
         assert!(ink::ready(block));
         assert!(!crate::translate_pipeline::needs_translation(
             block, &config, false

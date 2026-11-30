@@ -11,6 +11,7 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
     @AppStorage("reader.inspectorWidth") private var preferredInspectorWidth = 356.0
     @ViewState private var inspectorDrag: InspectorDrag?
     @ViewState private var showsChapterTypography = false
+    @ViewState private var showsWorkGlossary = false
     @ViewState private var cropZoom: ReaderCropZoom?
 
     private struct InspectorDrag {
@@ -48,6 +49,11 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
         .sheet(isPresented: $reader.showConnectionSettings) { TranslationSettingsView(reader: reader).tint(ReaderPalette.accent) }
         .sheet(isPresented: $workspace.showsExportOptions) { ReaderExportOptionsView(reader: reader) }
         .sheet(isPresented: $showsChapterTypography) { ReaderChapterTypographyEditor(reader: reader) }
+        .sheet(isPresented: $showsWorkGlossary) {
+            if let chapter = reader.glossaryChapter {
+                ReaderGlossaryView(reader: reader, workspace: workspace, chapter: chapter)
+            }
+        }
         .task { if startsServices { reader.startup() } }
         .onReceive(reader.$page) { page in
             guard let page else { return }
@@ -156,6 +162,8 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
                 Button("圈选补识别", action: reader.beginCrop).disabled(!reader.canBeginCrop)
                 Button("只识别本页日文") { reader.run(operation: "ocr") }
                 Button("翻译整个文件夹") { reader.run(batch: true) }.disabled(!reader.engineReady)
+                Button("本作译名…") { showsWorkGlossary = true }
+                    .accessibilityIdentifier("work-glossary")
                 Button("章节排版默认…") { showsChapterTypography = true }
                     .disabled(reader.selected == nil)
                     .accessibilityIdentifier("chapter-typography")

@@ -159,18 +159,18 @@ pub(super) fn audit_for_read(page: &mut Value) -> Result<()> {
 
 impl Runtime {
     fn native_record(&self, image: Original<'_>, effective: Option<&Path>, settings: Option<&Settings>,
-        mode: &str, cache: &Path) -> Result<(Option<Record>, Option<String>)> {
-        if let Some(record) = Record::stored(cache, "existing")? { return Ok((Some(record), None)); }
+        mode: &str, cache: &Path) -> Result<(Option<Record>, Option<String>, bool)> {
+        if let Some(record) = Record::stored(cache, "existing")? { return Ok((Some(record), None, false)); }
         if let Some(seed) = &self.seed_root {
             let root = if mode == "vision" { seed.join("vision-v1") } else { seed.clone() };
             let path = root.join(cache.file_name().context("missing cache name")?);
-            if path.is_file() && let Some(record) = Record::stored(&path, "seed")? { return Ok((Some(record), None)); }
+            if path.is_file() && let Some(record) = Record::stored(&path, "seed")? { return Ok((Some(record), None, false)); }
         }
-        let (legacy, unresolved) = page_source::legacy_enhanced_page(image, effective, settings, cache, &self.sr.root, &self.cache_root, mode)?;
+        let (legacy, unresolved, unreadable) = page_source::legacy_enhanced_page(image, effective, settings, cache, &self.sr.root, &self.cache_root, mode)?;
         Ok((legacy.map(|legacy| Record {
                 origin:"legacy", identity:json!(["legacy", legacy.revisions]), page:Ok(legacy.page),
                 bytes:None, touch:None, undecided:legacy.undecided,
-            }), unresolved))
+            }), unresolved, unreadable))
     }
 
     fn other_cache(&self, cache: &Path, mode: &str) -> Result<PathBuf> {
@@ -178,12 +178,37 @@ impl Runtime {
         Ok(root.join(cache.file_name().context("missing cache name")?))
     }
 
-    pub(super) fn seed_page(&self, image: &Path, effective: &Path, mode: &str, cache: &Path) -> Result<Option<Value>> {
-        let (mut selected, _) = self.native_record(Original::Path(image), Some(effective), None, mode, cache)?;
+    fn reader_record(&self, original: Original<'_>, effective: Option<&Path>, settings: Option<&Settings>,
+        mode: &str, cache: &Path) -> Result<(Option<Record>,[Option<String>;2], bool)> {
+        let (mut selected, unknown, mut unreadable) = self.native_record(original, effective, settings, mode, cache)?;
+        let mut unresolved = [unknown,None];
         if selected.is_none() && mode == "vision" {
-            selected = self.native_record(Original::Path(image), Some(effective), None, "text", &self.other_cache(cache, mode)?)?.0
-                .map(Record::from_text);
+            let (text,unknown,text_unreadable) = self.native_record(original,effective,settings,"text",&self.other_cache(cache, mode)?)?;
+            selected = text.map(Record::from_text);
+            unresolved[1] = unknown;
+            unreadable |= text_unreadable;
         }
+        Ok((selected,unresolved,unreadable))
+    }
+
+    // Read exactly the mode a reader would open, without materializing a seed,
+    // touching a translation, or running enhancement to settle a legacy tie.
+    pub(super) fn proofread_record(&self, original: &[u8], cache: &Path, mode: &str, settings: &Settings)
+        -> Result<Option<(Value, Option<String>)>> {
+        let (selected, unresolved, unreadable) = self.reader_record(Original::Bytes(original), None, Some(settings), mode, cache)?;
+        ensure!(unresolved.iter().all(Option::is_none), "旧增强缓存缺少来源凭据，请先打开本页再校对。");
+        let Some(record) = selected else {
+            ensure!(!unreadable, "与原图匹配的旧增强缓存损坏或无法读取。");
+            return Ok(None);
+        };
+        ensure!(!record.undecided, "有多个旧增强缓存，请先打开本页确定使用的版本。");
+        let revision = (record.origin == "existing").then(|| record.identity[2].as_str().unwrap().to_owned());
+        let page = record.page.map_err(anyhow::Error::msg)?;
+        Ok(Some((page, revision)))
+    }
+
+    pub(super) fn seed_page(&self, image: &Path, effective: &Path, mode: &str, cache: &Path) -> Result<Option<Value>> {
+        let (selected,_,_) = self.reader_record(Original::Path(image),Some(effective),None,mode,cache)?;
         let Some(record) = selected else { return Ok(None) };
         let page = record.page.map_err(anyhow::Error::msg)?;
         if let Some(path) = record.touch { let _ = crate::cache_policy::touch(&path); }
@@ -197,8 +222,8 @@ impl Runtime {
         let cache = self.cache_directory(mode)?.join(format!("{}.json", sha(&original)));
         let image = Original::Bytes(&original);
         let other_mode = if mode == "vision" { "text" } else { "vision" };
-        let (native, unverified) = self.native_record(image, effective, Some(settings), mode, &cache)?;
-        let (other, other_unverified) = self.native_record(image, effective, Some(settings), other_mode, &self.other_cache(&cache, mode)?)?;
+        let (native, unverified, _) = self.native_record(image, effective, Some(settings), mode, &cache)?;
+        let (other, other_unverified, _) = self.native_record(image, effective, Some(settings), other_mode, &self.other_cache(&cache, mode)?)?;
         let unresolved = [unverified, other_unverified];
         let selected = native.or_else(|| if mode == "vision" { other.clone().map(Record::from_text) } else { None });
         let fingerprint = Sources::fingerprint(&cache, mode, settings, selected.as_ref().map(|r| &r.identity), other.as_ref(), &unresolved)?;

@@ -444,6 +444,7 @@ pub fn build(page: &mut Value) -> Result<()> {
                 "translation_error",
                 "translation_config",
                 "quality_warnings",
+                "glossary_verbatim",
             ] {
                 if let Some(value) = previous.get(key) {
                     group[key] = value.clone();
@@ -496,7 +497,8 @@ fn valid_block(b: &Value) -> bool {
     !truth(&b["source_translation_pending"]) && !translation.is_empty()
         && (truth(&b["edited"])
             || (!truth(&b["error"]) && (translation != trim(&string_or_empty(&b["source"]))
-                || crate::translation::accepted_vision_echo(b))))
+                || crate::translation::accepted_vision_echo(b)
+                || crate::translation::saved_glossary_echo(b, &b["translation"]))))
 }
 
 pub fn sync(page: &mut Value) -> Result<()> {
@@ -535,7 +537,8 @@ pub fn sync(page: &mut Value) -> Result<()> {
             .map(|m| m.keys().cloned().collect())
             .unwrap_or_default();
         let full_current = valid_block(
-            &json!({"source": d["source"], "translation": d["full_translation"], "error": d["translation_error"]}),
+            &json!({"source": d["source"], "translation": d["full_translation"], "error": d["translation_error"],
+                "glossary_verbatim": d["glossary_verbatim"]}),
         ) && !members.is_empty()
             && all.len() == array(&d["block_ids"]).len()
             && mapping_ids == member_ids

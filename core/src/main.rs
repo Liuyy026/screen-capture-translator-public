@@ -4,6 +4,7 @@ mod compat;
 mod display_cache;
 mod export_preflight;
 mod geometry;
+mod glossary;
 mod imaging;
 mod ink;
 mod local_engine;

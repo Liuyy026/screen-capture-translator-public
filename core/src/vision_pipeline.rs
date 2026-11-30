@@ -1,22 +1,23 @@
 //! Image-grounded translation; original OCR and ordinary caches stay intact.
+mod batch;
+
+use self::batch::BatchReply;
 use crate::{
     compat::{array, text, truth},
     persistence,
     service::TranslationService,
     structure,
     translate_pipeline::{
-        BlockReplacements, Observer, Trace, accept_block, allowed, finish_config,
-        invalidate_dialogues, needs_translation, record_failure, remove, save_results,
+        BlockReplacements, Observer, Trace, allowed, finish_config,
+        needs_translation, record_failure, remove, save_results,
     },
     translation, vision_image,
 };
 use anyhow::{Context, Result, ensure};
-use serde_json::{Map, Value, json};
-use std::{
-    collections::HashSet,
-    path::Path,
-    time::Instant,
-};
+use serde_json::{Value, json};
+use std::{path::Path, time::Instant};
+
+const BATCH_SIZE: usize = 8;
 
 pub fn prepare(image: &Path, destination: &Path, ordinary_root: &Path) -> Result<Option<Value>> {
     if destination.exists() {
@@ -36,7 +37,7 @@ pub fn from_text(mut page: Value) -> Value {
             if !truth(&b["edited"]) {
                 b["translation"] = json!("");
                 b["error"] = json!("");
-                remove(b, &["translation_config_override", "quality_warnings", "vision_source", "retranslation_error", "source_translation_pending"]);
+                remove(b, &["translation_config_override", "quality_warnings", "vision_source", "retranslation_error", "source_translation_pending", "glossary_verbatim"]);
             }
         }
     }
@@ -49,6 +50,7 @@ pub fn from_text(mut page: Value) -> Value {
                     "mapping",
                     "mapping_status",
                     "translation_config",
+                    "glossary_verbatim",
                 ],
             );
         }
@@ -56,19 +58,6 @@ pub fn from_text(mut page: Value) -> Value {
     remove(&mut page, &["translation_config"]);
     page["model"] = json!("");
     page
-}
-
-fn parse_vision_response(content: &str, ids: &[String]) -> Result<Value> {
-    let value = translation::strict_json(content)?;
-    ensure!(value.as_object().is_some_and(|fields| fields.len() == 2),
-        "视觉回复必须包含 translations 和 source_suggestions 两个字段。");
-    for name in ["translations", "source_suggestions"] {
-        let matches_batch = value[name].as_object().is_some_and(|fields| {
-            fields.len() == ids.len() && ids.iter().all(|id| fields.get(id).is_some_and(Value::is_string))
-        });
-        ensure!(matches_batch, "视觉回复中的 {name} 与本批文字框编号或类型不符。");
-    }
-    Ok(value)
 }
 
 pub async fn translate(
@@ -113,10 +102,12 @@ pub async fn translate_with_images(
         *current_page = prepared;
         return Ok(());
     }
-    let mut config = json!({"mode":"vision","version":1,"prompt_revision":3,"model":model,
-        "enable_thinking":false,"strict_json":true,"max_tokens":translation::VISION_MAX_TOKENS,
-        "image_edge":vision_image::IMAGE_EDGE,"batch_size":8,"ocr":structure::ocr_signature(page),
-        "provider":service.provider,"base_url":service.base_url});
+    let mut config = json!({
+        "mode": "vision", "version": 1, "prompt_revision": 3, "model": model,
+        "enable_thinking": false, "strict_json": true, "max_tokens": translation::VISION_MAX_TOKENS,
+        "image_edge": vision_image::IMAGE_EDGE, "batch_size": BATCH_SIZE, "ocr": structure::ocr_signature(page),
+        "provider": service.provider, "base_url": service.base_url,
+    });
     // Hash and encode the same snapshot even if the reference file is replaced
     // during translation. A matching cache only needs the hash, never a decode.
     let previous_source = previous_image.map(|path| {
@@ -128,24 +119,16 @@ pub async fn translate_with_images(
         config["prompt_revision"] = json!(4);
         config["previous_image_sha256"] = json!(source.hex_digest());
     }
-    let page_changed = page["translation_config"] != config;
-    let mut pending: Vec<_> = (0..array(&page["blocks"]).len())
-        .filter(|&i| {
-            let b = &page["blocks"][i];
-            allowed(b, block_id) && needs_translation(b, &config, page_changed)
-        })
-        .collect();
-    pending.sort_by(|&a, &b| {
-        page["blocks"][a]["reading_order"]
-            .as_f64()
-            .unwrap_or(1e9)
-            .total_cmp(&page["blocks"][b]["reading_order"].as_f64().unwrap_or(1e9))
-    });
+    let config_changed = page["translation_config"] != config;
+    let mut pending = pending_blocks(page, block_id, &config, config_changed);
     let mut replacements = BlockReplacements::new(page, &pending);
     let mut all_succeeded = replacements.protect_uncovered(page, &mut pending, block_id)?;
     if pending.is_empty() {
-        let changed = !all_succeeded || finish_config(page, &config, page_changed, block_id);
-        if changed || audit_changed { structure::sync(page)?; observer.save(page)?; }
+        let config_updated = all_succeeded && finish_config(page, &config, config_changed, block_id);
+        if !all_succeeded || config_updated || audit_changed {
+            structure::sync(page)?;
+            observer.save(page)?;
+        }
         *current_page = prepared;
         return Ok(());
     }
@@ -157,103 +140,87 @@ pub async fn translate_with_images(
         "所选视觉模型不在 oMLX 模型列表中，请刷新模型列表。"
     );
     let (encoded, current_cache_hit) = image_cache.encode(&vision_image::SourceImage::read(image)?)?;
-    let mut request = translation::VisionRequest::new(model, &encoded.url,
-        previous.as_ref().map(|(encoded, _)| encoded.url.as_str()));
+    let mut request = translation::VisionRequest::new(
+        model,
+        &encoded.url,
+        previous.as_ref().map(|(encoded, _)| encoded.url.as_str()),
+    );
     *current_page = prepared;
     let page = current_page;
-    let count = pending.len().div_ceil(8);
-    for (index, indices) in pending.chunks(8).enumerate() {
+    let batches = pending.chunks(BATCH_SIZE);
+    let count = batches.len();
+    for (index, indices) in batches.enumerate() {
         observer.progress(&format!("正在结合画面翻译第 {} / {} 组…", index + 1, count))?;
         let started = Instant::now();
-        let members: Vec<_> = indices.iter().map(|&i| page["blocks"][i].clone()).collect();
-        let ids: Vec<_> = members.iter().map(|b| text(&b["id"])).collect();
-        let mut event = json!({"mode":"vision","model":model,"image":observer.source_image().unwrap_or(image),"batch_ids":ids,
-            "provider":service.provider,"base_url":service.base_url});
+        let ids: Vec<_> = indices.iter().map(|&i| text(&page["blocks"][i]["id"])).collect();
+        let mut event = json!({
+            "mode": "vision", "model": model, "image": observer.source_image().unwrap_or(image),
+            "batch_ids": ids, "provider": service.provider, "base_url": service.base_url,
+        });
         if index == 0 {
             event["image_encoding"] = json!({"current_cache_hit": current_cache_hit});
             if let Some((_, hit)) = &previous {
                 event["image_encoding"]["previous_cache_hit"] = json!(hit);
             }
         }
-        let outcome: Result<()> = async {
-            let response = service.chat(request.for_batch(page, &ids)).await?;
-            let content = service.translation_content(&response)?;
-            let sources: Map<_, _> = members
-                .iter()
-                .map(|b| (text(&b["id"]), b["source"].clone()))
-                .collect();
-            let sources = Value::Object(sources);
-            let obj = parse_vision_response(content, &ids)?;
-            let (translated, errors) = translation::parse_rows(&obj, &ids, Some(&sources), true)?;
-            let mut updated = HashSet::new();
-            for &i in indices {
-                let id = text(&page["blocks"][i]["id"]);
-                let Some(value) = translated.get(&id) else {
+        let glossary = translation::glossary_for_targets(
+            Some(observer.source_image().unwrap_or(image)), indices.iter().map(|&i| &page["blocks"][i]),
+        )?;
+        match BatchReply::request(service, &mut request, page, indices, &ids, &glossary).await {
+            Ok(reply) => {
+                if !reply.apply_to(page, indices, &config, config_changed, &mut replacements, &glossary) {
                     all_succeeded = false;
-                    record_failure(&mut page["blocks"][i], &errors[&id]);
-                    continue;
-                };
-                let mut b = page["blocks"][i].clone();
-                accept_block(&mut b, value, &config, page_changed);
-                let source = b["source"].as_str().unwrap_or("");
-                let suggestion = obj["source_suggestions"]
-                    .as_object()
-                    .and_then(|m| m.get(&id))
-                    .and_then(Value::as_str)
-                    .filter(|s| {
-                        s.chars().count() <= 2000
-                            && s.trim_matches(whitespace) != source.trim_matches(whitespace)
-                    })
-                    .map(|s| s.trim_matches(whitespace))
-                    .unwrap_or("");
-                b["vision_source"] = json!(suggestion);
-                if translation::same_as_source(&b["source"], value) {
-                    b["quality_warnings"].as_array_mut().unwrap().push(json!(translation::SHARED_HANZI_WARNING));
                 }
-                replacements.accept(page, i, b, &mut updated);
-            }
-            invalidate_dialogues(page, &updated);
-            if let Some(usage) = response.get("usage") {
-                if let Some(usage) = usage.as_object() {
-                    event["usage"] = Value::Object(
-                        usage
-                            .iter()
-                            .filter(|(_, v)| v.is_number())
-                            .map(|(k, v)| (k.clone(), v.clone()))
-                            .collect(),
-                    );
+                if let Some(usage) = reply.usage {
+                    event["usage"] = usage;
                 }
-            } else {
-                event["usage"] = json!({});
             }
-            Ok(())
-        }
-        .await;
-        if let Err(error) = outcome {
-            let reason = format!("视觉翻译失败：{}", service.safe_error(error));
-            all_succeeded = false;
-            event["error"] = json!(reason);
-            for &i in indices {
-                record_failure(&mut page["blocks"][i], &event["error"]);
+            Err(error) => {
+                all_succeeded = false;
+                event["error"] = json!(format!("视觉翻译失败：{}", service.safe_error(error)));
+                for &i in indices {
+                    record_failure(&mut page["blocks"][i], &event["error"]);
+                }
             }
         }
+
         event["wall_seconds"] = json!(started.elapsed().as_secs_f64());
-        let mut runs = array(&page["vision_runs"]).to_vec();
-        runs.push(event.clone());
-        if runs.len() > 50 {
-            runs.drain(..runs.len() - 50);
+        record_batch_run(page, &event, &encoded);
+        if all_succeeded && index + 1 == count {
+            finish_config(page, &config, config_changed, block_id);
         }
-        page["vision_runs"] = json!(runs);
-        page["vision_input"] = json!({"width":encoded.width,"height":encoded.height});
-        if all_succeeded && index + 1 == count { finish_config(page, &config, page_changed, block_id); }
         save_results(page, layout_image, observer)?;
         observer.metrics(&event)?;
     }
     Ok(())
 }
 
-fn whitespace(c: char) -> bool {
-    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+fn pending_blocks(
+    page: &Value,
+    block_id: Option<&str>,
+    config: &Value,
+    config_changed: bool,
+) -> Vec<usize> {
+    let blocks = array(&page["blocks"]);
+    let mut pending: Vec<_> = blocks.iter().enumerate()
+        .filter(|(_, block)| {
+            allowed(block, block_id) && needs_translation(block, config, config_changed)
+        })
+        .map(|(index, _)| index)
+        .collect();
+    let reading_order = |index: usize| blocks[index]["reading_order"].as_f64().unwrap_or(1e9);
+    pending.sort_by(|&a, &b| reading_order(a).total_cmp(&reading_order(b)));
+    pending
+}
+
+fn record_batch_run(page: &mut Value, event: &Value, image: &vision_image::EncodedImage) {
+    let mut runs = array(&page["vision_runs"]).to_vec();
+    runs.push(event.clone());
+    if runs.len() > 50 {
+        runs.drain(..runs.len() - 50);
+    }
+    page["vision_runs"] = json!(runs);
+    page["vision_input"] = json!({"width": image.width, "height": image.height});
 }
 
 pub async fn probe(request: &Value) -> Result<Value> {
@@ -301,6 +268,7 @@ pub async fn probe(request: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::batch::parse_vision_response;
     use sha2::{Digest, Sha256};
 
     #[test]
@@ -360,8 +328,8 @@ mod tests {
             {"id":"a","reading_order":2,"source":"ありがとう","box":[60,10,90,40]},
             {"id":"b","reading_order":1,"source":"えっ","box":[10,10,40,40]}]});
         let mut request = translation::VisionRequest::new("test", "data:current", Some("data:previous"));
-        let first = request.for_batch(&page, &["b".to_owned()]).clone();
-        let second = request.for_batch(&page, &["a".to_owned()]);
+        let first = request.for_batch(&page, &["b".to_owned()], &[]).clone();
+        let second = request.for_batch(&page, &["a".to_owned()], &[]);
         let first_parts = first["messages"][1]["content"].as_array().unwrap();
         let second_parts = second["messages"][1]["content"].as_array().unwrap();
         assert_eq!(first["messages"][0], second["messages"][0]);
@@ -383,6 +351,22 @@ mod tests {
                 assert_eq!(schema["additionalProperties"], false);
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn reused_visual_request_drops_glossary_from_preceding_batch() -> Result<()> {
+        let page = json!({"blocks":[{"id":"a","source":"スズミさん"},{"id":"b","source":"おはよう"}]});
+        let mut request = translation::VisionRequest::new("test", "data:current", Some("data:previous"));
+        let unrelated_ids = ["b".to_owned()];
+        let baseline = request.for_batch(&page, &unrelated_ids, &[]).clone();
+        let term = crate::glossary::Entry { source: "スズミ".into(), target: "铃美".into() };
+        let matched = request.for_batch(&page, &["a".into()], &[term]);
+        let content = &matched["messages"][1]["content"];
+        let context: Value = serde_json::from_str(content[4]["text"].as_str().unwrap())?;
+        assert_eq!(context["glossary"], json!([{"source":"スズミ","target":"铃美"}]));
+        assert!(matched["messages"][0]["content"].as_str().unwrap().contains("glossary"));
+        assert_eq!(request.for_batch(&page, &unrelated_ids, &[]), &baseline);
         Ok(())
     }
 
@@ -450,14 +434,14 @@ mod tests {
             json!({"translations":{"a":"当然","b":"そうだ"}}),
             json!({"translations":[{"id":"a","text":"当然"},{"id":"b","text":"そうだ"}]}),
         ] {
-            let (vision, errors) = translation::parse_rows(&reply, &ids, Some(&sources), true)?;
+            let (vision, errors) = translation::parse_rows(&reply, &ids, Some(&sources), true, &[])?;
             assert_eq!(vision["a"], "当然");
             assert_eq!(errors["b"], translation::ECHO_ERROR);
-            let (_, errors) = translation::parse_rows(&reply, &ids, Some(&sources), false)?;
+            let (_, errors) = translation::parse_rows(&reply, &ids, Some(&sources), false, &[])?;
             assert_eq!(errors["a"], translation::ECHO_ERROR);
         }
         let repeated = json!({"translations":[{"id":"a","text":"当然"},{"id":"a","text":"当然"}]});
-        let (vision, errors) = translation::parse_rows(&repeated, &ids, Some(&sources), true)?;
+        let (vision, errors) = translation::parse_rows(&repeated, &ids, Some(&sources), true, &[])?;
         assert!(vision["a"].is_null());
         assert!(errors["a"].as_str().unwrap().contains("重复"));
         Ok(())

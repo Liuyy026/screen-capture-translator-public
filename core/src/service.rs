@@ -358,6 +358,7 @@ pub async fn probe(request: &Value) -> Result<Value> {
                 request["context"].clone(),
                 &ids,
                 crate::compat::truth(&request["dialogue"]),
+                &[],
             ))
         }
         "request" => {

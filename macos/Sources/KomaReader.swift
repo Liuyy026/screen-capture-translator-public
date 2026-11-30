@@ -47,13 +47,15 @@ private struct NativeLoadedPage: Decodable {
     @Published var error: String?
     @Published var cropSession: ReaderCropSession?
     private enum BlockSelection {
-        case awaitingPage, cleared, block(String)
+        case awaitingPage, cleared, block(String), glossary(String, String, [GlossaryAnchor])
     }
     @Published private var blockSelection: BlockSelection = .awaitingPage
     var selectedBlock: String? {
         get {
-            if case let .block(id) = blockSelection { return id }
-            return nil
+            switch blockSelection {
+            case .block(let id), .glossary(let id, _, _): return id
+            default: return nil
+            }
         }
         set { blockSelection = newValue.map(BlockSelection.block) ?? .cleared }
     }
@@ -66,6 +68,14 @@ private struct NativeLoadedPage: Decodable {
     private func reconcileBlockSelection(on page: PageResult) {
         switch blockSelection {
         case .cleared: return
+        case .glossary(let id, let cache, let anchors):
+            if cache == editCacheIdentity, !anchors.isEmpty,
+               anchors.allSatisfy({ anchor in page.blocks.contains(where: anchor.matches) }) {
+                blockSelection = .block(id)
+            } else {
+                blockSelection = .cleared
+                error = "译名核对时的原图、原文或文字框位置已改变，请重新检查。"
+            }
         case .block(let id) where page.blocks.contains(where: { $0.id == id }): return
         default: blockSelection = page.blocks.first.map { .block($0.id) } ?? .awaitingPage
         }
@@ -165,6 +175,14 @@ private struct NativeLoadedPage: Decodable {
                                  seed: FileManager.default.fileExists(atPath: seed.path) ? seed : nil,
                                  runtimeRoot: runtimeRoot)
     }()
+
+    lazy var glossary = WorkGlossaryClient(service: nativeCore, defaults: defaults)
+    var glossaryChapter: URL? { files.first?.deletingLastPathComponent() }
+
+    func openGlossaryRow(_ row: GlossaryRow) {
+        select(row.image)
+        blockSelection = .glossary(row.finding.block_id, row.inspection.cache, row.finding.anchors)
+    }
 
     // The candidate bundle identifier already isolates .standard. Foundation
     // rejects using the application's own identifier as an explicit suite.

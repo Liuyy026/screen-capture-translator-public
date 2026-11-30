@@ -14,6 +14,8 @@ mod page_source;
 mod export_source;
 #[path = "manual_ocr.rs"]
 mod manual_ocr;
+#[path = "runtime_glossary.rs"]
+mod glossary_review;
 
 pub struct Runtime{
     pub cache_root:PathBuf,
@@ -83,15 +85,16 @@ impl ProcessOptions<'_> {
 // replacement is ready, its cleared working copy must never reach disk.
 struct Checkpoints<'a, O> {
     observer: &'a mut O,
-    retry_source: Option<&'a Path>,
+    source: &'a Path,
+    single_block: bool,
 }
 
 impl<O: Observer> Observer for Checkpoints<'_, O> {
-    fn source_image(&self) -> Option<&Path> { self.retry_source }
+    fn source_image(&self) -> Option<&Path> { Some(self.source) }
     fn progress(&mut self, message: &str) -> Result<()> { self.observer.progress(message) }
     fn metrics(&mut self, event: &Value) -> Result<()> { self.observer.metrics(event) }
     fn save(&mut self, page: &Value) -> Result<()> {
-        if self.retry_source.is_some() { Ok(()) } else { self.observer.save(page) }
+        if self.single_block { Ok(()) } else { self.observer.save(page) }
     }
 }
 
@@ -132,10 +135,15 @@ fn upgrade_original_selections(page: &mut Value, image: &Path, cache: &Path) -> 
     let ids = preserved_bubbles::legacy_ids(page);
     if ids.is_empty() { return Ok(false); }
     let original = read_page_image(image, cache)?;
-    let image = page_source::source_canvas(page, &original)?;
+    migrate_preserved_ids(page, &original, ids)?;
+    Ok(true)
+}
+
+fn migrate_preserved_ids(page: &mut Value, original: &[u8], ids: Vec<String>) -> Result<()> {
+    let image = page_source::source_canvas(page, original)?;
     for id in ids { preserved_bubbles::set(page, &id, true, &image, &[])?; }
     crate::translation_cache::mark_manual(page);
-    Ok(true)
+    Ok(())
 }
 
 fn ocr_review_current(page: &Value, cache: &Path) -> bool {
@@ -316,7 +324,7 @@ impl Runtime{
             block["translation"]=json!("");block["error"]=json!("");block["edited"]=json!(false);
             block.as_object_mut().unwrap().remove("retranslation_error");
         }
-        let mut checkpoints = Checkpoints { observer, retry_source: target.map(|_| source) };
+        let mut checkpoints = Checkpoints { observer, source, single_block: target.is_some() };
         // The observer owns checkpointing for the destination selected above.
         checkpoints.save(&page)?;
         if options.operation != "ocr" {
@@ -405,8 +413,13 @@ impl Runtime{
         let _guard = self.cache_policy.lock_page(&cache).await?;
         let bytes=std::fs::read(&cache)?;
         if let Some(revision)=revision{ensure!(format!("{:x}",Sha256::digest(&bytes))==revision,"页面已更新，请重新打开后再保存修改");}
-        let mut page=persistence::parse_page(&bytes)?;
-        let image = image.map(|path| read_page_image(path, &cache)).transpose()?;
+        self.edit_locked(&cache, id, values, &bytes, image)
+    }
+
+    // The caller holds the page writer lock and has verified its exact bytes.
+    fn edit_locked(&self, cache:&Path, id:&str, values:&Value, bytes:&[u8], image:Option<&Path>)->Result<Value>{
+        let mut page=persistence::parse_page(bytes)?;
+        let image = image.map(|path| read_page_image(path, cache)).transpose()?;
         let excluded = |block: &Value| keeps_original(block) || crate::ocr_review::suppressed(block);
         let previously_excluded: Vec<_> = array(&page["blocks"]).iter().map(excluded).collect();
         let fields = values.as_object().context("invalid edit fields")?;
@@ -430,6 +443,9 @@ impl Runtime{
             if fields.contains_key("source") || fields.contains_key("translation") {
                 block["ocr_confirmed"] = json!(true);
                 block.as_object_mut().unwrap().remove("retranslation_error");
+                if !crate::translation::saved_glossary_echo(block, &block["translation"]) {
+                    block.as_object_mut().unwrap().remove("glossary_verbatim");
+                }
             }
             if fields.contains_key("translation") {
                 block.as_object_mut().unwrap().remove("source_translation_pending");
@@ -445,6 +461,11 @@ impl Runtime{
                 // untracked block leaves its text visible until translation is requested.
                 block["translation_config_override"] = if now_excluded { config.clone() } else { Value::Null };
             }
+        }
+        if fields.contains_key("translation") && array(&page["dialogues"]).iter().any(|d|
+            d["translation_mode"] == "dialogue" && array(&d["block_ids"]).iter().any(|member| member == id)) {
+            // A manual line supersedes its old full-dialogue display mapping.
+            structure::sync(&mut page)?;
         }
         crate::translation_cache::mark_manual(&mut page);
         persistence::atomic_json(&cache,&page)?;

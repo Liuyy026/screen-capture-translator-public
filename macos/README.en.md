@@ -65,6 +65,12 @@ In Chinese view, open the inspector and select a dialogue. Drag inside its frame
 
 Select a dialogue and choose **Keep original bubble** (`保留原框`) in the editor. All blocks grouped in the detected bubble are kept together. Later processing skips translation, cleanup and typesetting for that bubble. If the outline cannot be determined, the app preserves the selected OCR box. Choose **Translate this bubble** (`翻译此框`) to resume processing. The selection is saved locally for the current translation mode, and any existing translation remains available.
 
+### Work glossary
+
+After saving a proofread line, choose **记为本作译名…** in the dialogue editor. Select the Japanese name or form of address and its Chinese rendering, or type them. On the first save, pick the work folder to share terms across its chapter folders. Text and vision translations, including single-line retries, give the model the terms matched in the requested dialogue.
+
+Open **… → 本作译名… → 核对旧译文** to check the current chapter and translation mode. Review lines where the source term occurs and its preferred translation is missing. Keep an intentional variant with **保留现译**, or choose **修改这句…** and save the revised line. **显示已保留** brings back retained variants. Older entries with a whole translation and no line mapping are checked as a group. Keep the group or open its page and generate per-box translations before editing individual lines. Saving terms and scanning do not write any translations. Identical image files share one page cache per mode.
+
 ### Export manga
 
 1. Click **Export manga** (`导出漫画`) and choose the whole chapter or specific pages. Use the page numbers in the reader, for example `1, 3, 5–8`.

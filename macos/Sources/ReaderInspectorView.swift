@@ -155,6 +155,7 @@ private struct ReaderSelectedBlockEditor: View {
     let key: ReaderDraftKey
     @Binding var showsTypography: Bool
     @Binding var showsTypographyDetails: Bool
+    @InspectorState private var remembersTerm = false
 
     private var draft: ReaderEditDraft { workspace.draft(for: key, block: block) }
     private var disabled: Bool { reader.cropSession != nil || reader.busy || reader.openingFolder || reader.preparingImage || draft.phase != .editing }
@@ -218,6 +219,19 @@ private struct ReaderSelectedBlockEditor: View {
             }, set: {
                 workspace.update(key, block: block, translation: $0)
             }), identifier: "dialogue-translation")
+            Button("记为本作译名…") { remembersTerm = true }
+                .buttonStyle(.link).font(.caption)
+                .disabled(disabled || draft.changed || block.keepsOriginal || block.needsOCRReview
+                          || block.source_translation_pending == true || block.source.isEmpty || block.translation.isEmpty)
+                .accessibilityIdentifier("remember-work-term")
+                .sheet(isPresented: $remembersTerm) {
+                    if let chapter = reader.glossaryChapter {
+                        GlossaryTermEditor(client: reader.glossary, chapter: chapter,
+                                           dialogue: (block.source, block.translation)) { _ in
+                            reader.message = "已保存本作译名，后续翻译会参考。"
+                        }
+                    }
+                }
             Divider().overlay(ReaderPalette.separator)
             ReaderBlockTypographyView(reader: reader, block: block, key: key, isDisabled: disabled,
                                       isExpanded: $showsTypography, showsDetails: $showsTypographyDetails)

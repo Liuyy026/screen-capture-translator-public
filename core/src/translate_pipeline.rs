@@ -23,7 +23,8 @@ pub struct Options<'a> {
 }
 
 pub trait Observer {
-    /// A retry can read a temporary copy while reporting the original page.
+    /// Original image for work lookup and metrics, even when inference or
+    /// layout uses an enhanced image or a temporary retry snapshot.
     fn source_image(&self) -> Option<&Path> { None }
     fn progress(&mut self, message: &str) -> Result<()>;
     fn save(&mut self, page: &Value) -> Result<()>;
@@ -79,11 +80,13 @@ pub(super) fn needs_translation(block: &Value, config: &Value, page_changed: boo
     !has_content(block) || !config_matches(block, config, page_changed)
 }
 
-pub(super) fn accept_block(block: &mut Value, value: &Value, config: &Value, page_changed: bool) {
+pub(super) fn accept_block(block: &mut Value, value: &Value, config: &Value, page_changed: bool,
+    glossary: &[crate::glossary::Entry]) {
     block["translation"] = value.clone();
     block["error"] = json!("");
     remove(block, &["retranslation_error", "vision_source", "source_translation_pending"]);
     block["quality_warnings"] = json!(translation::quality_warnings(&block["source"], value));
+    translation::record_glossary_echo(block, "translation", glossary);
     if page_changed {
         block["translation_config_override"] = config.clone();
     } else {
@@ -181,7 +184,7 @@ pub(super) fn invalidate_dialogues(page: &mut Value, updated: &HashSet<String>) 
         for d in dialogues {
             if array(&d["block_ids"]).iter().any(|id| updated.contains(&text(id))) {
                 remove(d, &["full_translation", "mapping", "mapping_status",
-                    "translation_error", "translation_config", "quality_warnings"]);
+                    "translation_error", "translation_config", "quality_warnings", "glossary_verbatim"]);
             }
         }
     }
@@ -374,8 +377,12 @@ pub async fn translate(
             job_index + 1,
             jobs.len()
         ))?;
-        let payload =
-            translation::block_payload(service, options.model, context, &ids, dialogue.is_some());
+        let glossary = translation::glossary_for_targets(
+            observer.source_image().or(options.image), members.iter(),
+        )?;
+        let payload = translation::block_payload(
+            service, options.model, context, &ids, dialogue.is_some(), &glossary,
+        );
         let started = Instant::now();
         let mut event = json!({"model":options.model,"image":observer.source_image().or(options.image).map(|p|p.to_string_lossy().into_owned()).unwrap_or_default(),
             "batch_ids":ids,"unit":if dialogue.is_some(){"dialogues"}else{"blocks"},"route":service.chat_route(),
@@ -404,6 +411,7 @@ pub async fn translate(
                 service.translation_content(&response)?,
                 &ids,
                 Some(&sources),
+                &glossary,
             )?;
             if let Some(di) = dialogue_index {
                 let key = &ids[0];
@@ -436,7 +444,8 @@ pub async fn translate(
                         let value = &mapping[&text(&b["id"])];
                         let error = translation::translation_error(value);
                         ensure!(error.is_empty(), "{error}");
-                        ensure!(!translation::same_as_source(&b["source"], value), "{}", translation::ECHO_ERROR);
+                        ensure!(!translation::same_as_source(&b["source"], value)
+                            || translation::approved_verbatim_term(&b["source"], value, &glossary).is_some(), "{}", translation::ECHO_ERROR);
                     }
                 }
                 // A canonical OCR box can have duplicates. Resolve every
@@ -452,6 +461,7 @@ pub async fn translate(
                 }
                 let d = &mut page["dialogues"][*di];
                 d["full_translation"] = json!(full);
+                translation::record_glossary_echo(d, "full_translation", &glossary);
                 d["translation_error"] = json!("");
                 d["translation_config"] = config.clone();
                 d["mapping"] = mapping.clone();
@@ -459,7 +469,7 @@ pub async fn translate(
                 d["quality_warnings"] =
                     json!(translation::quality_warnings(&d["source"], &json!(full)));
                 for (index, value) in boxes {
-                    accept_block(&mut page["blocks"][index], value, &config, invalidate);
+                    accept_block(&mut page["blocks"][index], value, &config, invalidate, &glossary);
                 }
             } else {
                 let mut updated = HashSet::new();
@@ -467,7 +477,7 @@ pub async fn translate(
                     let key = text(&page["blocks"][i]["id"]);
                     if let Some(value) = translated.get(&key) {
                         let mut replacement = page["blocks"][i].clone();
-                        accept_block(&mut replacement, value, &config, invalidate);
+                        accept_block(&mut replacement, value, &config, invalidate, &glossary);
                         replacements.accept(page, i, replacement, &mut updated);
                     } else {
                         all_succeeded = false;
@@ -591,7 +601,7 @@ mod tests {
         let manual = page["blocks"][2].clone();
         let other_dialogue = page["dialogues"][1].clone();
         assert!(needs_translation(&page["blocks"][0], &new, true));
-        accept_block(&mut page["blocks"][0], &json!("新一"), &new, true);
+        accept_block(&mut page["blocks"][0], &json!("新一"), &new, true, &[]);
         invalidate_dialogues(&mut page, &HashSet::from(["first".into()]));
         finish_config(&mut page, &new, true, Some("first"));
         assert_eq!(page["model"], "A");
@@ -603,7 +613,7 @@ mod tests {
         assert_eq!(page["blocks"][1], other);
         assert_eq!(page["blocks"][2], manual);
         assert_eq!(page["dialogues"][1], other_dialogue);
-        accept_block(&mut page["blocks"][1], &json!("新二"), &new, true);
+        accept_block(&mut page["blocks"][1], &json!("新二"), &new, true, &[]);
         finish_config(&mut page, &new, true, None);
         assert_eq!(page["translation_config"], new);
         assert_eq!(page["blocks"][0]["translation"], "新一");

@@ -69,6 +69,20 @@ struct ReaderEditDraft: Equatable {
         drafts[key] = draft
     }
 
+    func hasUnsavedDrafts(in cache: String) -> Bool {
+        drafts.contains { $0.key.cache == cache && $0.value.changed && $0.value.phase != .saved }
+    }
+
+    var unsavedDraftCaches: Set<String> {
+        Set(drafts.compactMap { key, draft in
+            draft.changed && draft.phase != .saved ? key.cache : nil
+        })
+    }
+
+    func resetDrafts(in cache: String) {
+        drafts = drafts.filter { $0.key.cache != cache }
+    }
+
     func reconcile(cache: String, page: PageResult) {
         for (key, draft) in drafts where key.cache != cache && draft.phase == .saved {
             drafts.removeValue(forKey: key)
