@@ -1,40 +1,42 @@
 //! Application-owned processing state. Candidate caches are writable; the
 //! stable seed caches and source images are always read-only.
-use crate::{compat::{array,keeps_original,truth},display_cache,model_images::ImageModels,ocr,overlay,persistence,preserved_bubbles,
-    service::TranslationService,structure,translate_pipeline::{self,Observer},vision_pipeline};
+use crate::compat::{array,keeps_original,truth};
+use crate::models::images::ImageModels;
+use crate::page::layout::ocr;
+use crate::page::layout::overlay;
+use crate::store::persistence;
+use crate::page::mask::preserved_bubbles;
+use crate::translate::client::TranslationService;
+use crate::page::layout::structure;
+use crate::translate::pipeline::{self,Observer};
+use crate::translate::vision;
 use anyhow::{Result,ensure,Context};
 use serde_json::{Value,json};
 use sha2::{Digest,Sha256};
 use std::{io::Write,path::{Path,PathBuf},sync::Arc};
 use tokio::sync::Mutex;
 
-#[path = "runtime_page_source.rs"]
-mod page_source;
-#[path = "runtime_export_source.rs"]
-mod export_source;
-#[path = "manual_ocr.rs"]
-mod manual_ocr;
-#[path = "runtime_page_history.rs"]
-mod page_history;
-#[path = "runtime_glossary.rs"]
-mod glossary_review;
-#[path = "runtime_proofreading.rs"]
-mod proofreading;
+pub(crate) mod display_cache;
+pub(crate) mod page_source;
+pub(crate) mod export_source;
+pub(crate) mod manual_ocr;
+pub(crate) mod page_history;
+pub(crate) mod glossary_review;
+pub(crate) mod proofreading;
 pub(crate) use proofreading::refresh_confirmed_translation;
 
 pub struct Runtime{
     pub cache_root:PathBuf,
     pub sr:crate::super_resolution::Store,
-    pub cache_policy:Arc<crate::cache_policy::Manager>,
+    pub cache_policy:Arc<crate::store::cache_policy::Manager>,
     pub seed_root:Option<PathBuf>,
     export_transitions:export_source::ExportTransitions,
     pub display:display_cache::Store,
     models:Mutex<ImageModels>,
-    pub engine:crate::local_engine::LocalEngine,
-    pub translation_models: Arc<crate::model_session::ModelSession>,
+    pub engine:crate::translate::local_engine::LocalEngine,
+    pub translation_models: Arc<crate::translate::session::ModelSession>,
 }
 
-#[path = "ocr_residency.rs"]
 pub(crate) mod ocr_residency;
 
 #[derive(Clone, Copy)]
@@ -153,12 +155,12 @@ fn upgrade_original_selections(page: &mut Value, image: &Path, cache: &Path) -> 
 fn migrate_preserved_ids(page: &mut Value, original: &[u8], ids: Vec<String>) -> Result<()> {
     let image = page_source::source_canvas(page, original)?;
     for id in ids { preserved_bubbles::set(page, &id, true, &image, &[])?; }
-    crate::translation_cache::mark_manual(page);
+    crate::store::translation_cache::mark_manual(page);
     Ok(())
 }
 
 fn ocr_review_current(page: &Value, cache: &Path) -> bool {
-    cache_source_digest(cache).is_ok_and(|digest| crate::ocr_review::source_current(page, digest))
+    cache_source_digest(cache).is_ok_and(|digest| crate::page::mask::ocr_review::source_current(page, digest))
 }
 
 fn review_ocr(page: &mut Value, image: &Path, cache: &Path) -> Result<bool> {
@@ -170,10 +172,10 @@ fn review_ocr(page: &mut Value, image: &Path, cache: &Path) -> Result<bool> {
 
 // The caller supplies the original bytes already verified against this cache.
 fn review_ocr_bytes(page: &mut Value, original: &[u8], cache: &Path) -> Result<bool> {
-    crate::ocr_review::ensure_for_source(page, cache_source_digest(cache)?, |page| {
+    crate::page::mask::ocr_review::ensure_for_source(page, cache_source_digest(cache)?, |page| {
         let pixels = page_source::source_canvas(page, original)?;
-        let color = crate::imaging::decode_bytes(&pixels, opencv::imgcodecs::IMREAD_COLOR)?;
-        crate::imaging::color_to_gray(&color)
+        let color = crate::image::codec::decode_bytes(&pixels, opencv::imgcodecs::IMREAD_COLOR)?;
+        crate::image::codec::color_to_gray(&color)
     })
 }
 
@@ -193,11 +195,11 @@ impl Runtime{
         std::fs::create_dir_all(&sr.root)?;
         ensure!(!sr.root.starts_with(&cache_root)&&!cache_root.starts_with(&sr.root),"增强缓存与译文目录不能重叠");
         if let Some(seed)=&seed_root {ensure!(!sr.root.starts_with(seed)&&!seed.starts_with(&sr.root),"增强缓存与稳定版缓存不能重叠");}
-        let cache_policy=crate::cache_policy::Manager::new(&sr.root,&assets_root,&cache_root)?;
+        let cache_policy=crate::store::cache_policy::Manager::new(&sr.root,&assets_root,&cache_root)?;
         Ok(Self{sr,cache_policy,cache_root,seed_root,export_transitions:Default::default(),display:display_cache::Store{root:assets_root,weights:weights.to_owned()},
             models:Mutex::new(ImageModels::new(python,worker,weights)?),
             translation_models: Arc::default(),
-            engine:crate::local_engine::LocalEngine::new(ollama,weights.join("ollama"))})
+            engine:crate::translate::local_engine::LocalEngine::new(ollama,weights.join("ollama"))})
     }
     fn cache_directory(&self, mode: &str) -> Result<PathBuf> {
         ensure!(["text","vision"].contains(&mode), "未知翻译方式");
@@ -237,7 +239,7 @@ impl Runtime{
         let (mut page, revision) = snapshot.unzip();
         if let Some(page) = page.as_mut() {
             export_source::audit_for_read(page)?;
-            let _ = crate::cache_policy::touch(&cache);
+            let _ = crate::store::cache_policy::touch(&cache);
         }
         let can_restore = revision.as_deref().is_some_and(|current| page_history::can_restore(&cache, current));
         Ok(json!({"cache":cache,"page":page,"revision":revision,"layout_image":image,"can_restore":can_restore}))
@@ -258,7 +260,7 @@ impl Runtime{
         let mut page = self.recognize_blocks(input, effective).await?;
         overlay::ensure(&mut page, Some(input))?;
         structure::ensure(&mut page, Some(input))?;
-        crate::translation_cache::mark_automatic(&mut page);
+        crate::store::translation_cache::mark_automatic(&mut page);
         review_ocr(&mut page, input, cache)?;
         Ok(page)
     }
@@ -267,12 +269,12 @@ impl Runtime{
     pub async fn process_page(&self, source: &Path, settings: &crate::super_resolution::Settings, cache: &Path,
         options: &ProcessOptions<'_>, service: &TranslationService, observer: &mut impl Observer) -> Result<Value> {
         self.process_page_with_images(source, settings, cache, options, service, observer,
-            &crate::vision_image::EncodingCache::default()).await
+            &crate::image::vision_input::EncodingCache::default()).await
     }
 
     pub async fn process_page_with_images(&self, source: &Path, settings: &crate::super_resolution::Settings, cache: &Path,
         options: &ProcessOptions<'_>, service: &TranslationService, observer: &mut impl Observer,
-        image_cache: &crate::vision_image::EncodingCache) -> Result<Value> {
+        image_cache: &crate::image::vision_input::EncodingCache) -> Result<Value> {
         ensure!(["ocr","translate","both"].contains(&options.operation),"未知处理操作");
         let _guard = self.cache_policy.lock_page(cache).await?;
         let target = if options.block_id.is_some() || options.retry {
@@ -331,7 +333,7 @@ impl Runtime{
         if let Some((id, _)) = target.filter(|_| options.retry) {
             let block=page["blocks"].as_array_mut().context("invalid page blocks")?.iter_mut().find(|b|b["id"]==id).context("缓存中没有找到这条对白")?;
             ensure!(!keeps_original(block), "请恢复这个对话框的翻译后再重试。");
-            ensure!(!crate::ocr_review::suppressed(block), "这处疑似非文字，请核对原图并确认为文字后再翻译。");
+            ensure!(!crate::page::mask::ocr_review::suppressed(block), "这处疑似非文字，请核对原图并确认为文字后再翻译。");
             // Older manually edited pages predate ocr_confirmed. Preserve that
             // confirmation when an explicit retry replaces the manual text.
             if truth(&block["edited"]) && block["ocr_review"]["status"] == "suspect" {
@@ -345,12 +347,12 @@ impl Runtime{
         checkpoints.save(&page)?;
         if options.operation != "ocr" {
             self.translate_with_ocr_policy(options.reuse_ocr && fresh_ocr, async {
-                if array(&page["blocks"]).iter().any(|b| !keeps_original(b) && !crate::ocr_review::suppressed(b)) {
+                if array(&page["blocks"]).iter().any(|b| !keeps_original(b) && !crate::page::mask::ocr_review::suppressed(b)) {
                     if options.mode == "vision" {
-                        vision_pipeline::translate_with_images(&mut page,&effective,layout_image,options.previous_image,
+                        vision::translate_with_images(&mut page,&effective,layout_image,options.previous_image,
                             options.model,service,options.block_id,&mut checkpoints,image_cache).await?;
                     } else {
-                        translate_pipeline::translate(&mut page,service,&translate_pipeline::Options{
+                        pipeline::translate(&mut page,service,&pipeline::Options{
                             model:options.model,unit:options.unit,batch_size:options.batch_size,block_id:options.block_id,image:layout_image},&mut checkpoints).await?;
                     }
                 }
@@ -371,12 +373,12 @@ impl Runtime{
             observer.save(&page)?;
         }
         let blocks = array(&page["blocks"]);
-        let issues = blocks.iter().filter(|b| !keeps_original(b) && !crate::ocr_review::suppressed(b)
+        let issues = blocks.iter().filter(|b| !keeps_original(b) && !crate::page::mask::ocr_review::suppressed(b)
             && crate::compat::has_translation_issue(b)).count();
-        let retryable_issues = blocks.iter().filter(|b| translate_pipeline::allowed(b, None)
+        let retryable_issues = blocks.iter().filter(|b| pipeline::allowed(b, None)
             && ["error", "retranslation_error"].iter().filter_map(|key| b[*key].as_str())
-                .any(crate::service::retryable_block_error)).count();
-        let translated_blocks = blocks.iter().filter(|b| !keeps_original(b) && !crate::ocr_review::suppressed(b)
+                .any(crate::translate::client::retryable_block_error)).count();
+        let translated_blocks = blocks.iter().filter(|b| !keeps_original(b) && !crate::page::mask::ocr_review::suppressed(b)
             && b["overlay"] != "skip" && b["text_kind"] != "noise" && !truth(&b["error"])
             && (truth(&b["translation"]) || truth(&b["dialogue_translation_complete"]))).count();
         let mut result = json!({"cache":cache,"blocks":blocks.len(),"issues":issues,
@@ -391,7 +393,7 @@ impl Runtime{
         let image_bytes=read_page_image(image, &cache)?;let cache_bytes=std::fs::read(&cache)?;
         if let Some(revision)=revision{ensure!(format!("{:x}",Sha256::digest(&cache_bytes))==revision,PageRevisionChanged);}
         let key=self.display.key(&image_bytes,&cache_bytes)?;
-        let _=crate::cache_policy::touch(&cache);
+        let _=crate::store::cache_policy::touch(&cache);
         if let Some(reply)=self.display.load(&key){return Ok(json!({"reply":reply,"cache_hit":true}));}
         let page=persistence::parse_page(&cache_bytes)?;
         let pixels = page_source::source_canvas(&page, &image_bytes)?;
@@ -436,7 +438,7 @@ impl Runtime{
     fn edit_locked(&self, cache:&Path, id:&str, values:&Value, bytes:&[u8], image:Option<&Path>)->Result<Value>{
         let mut page=persistence::parse_page(bytes)?;
         let image = image.map(|path| read_page_image(path, cache)).transpose()?;
-        let excluded = |block: &Value| keeps_original(block) || crate::ocr_review::suppressed(block);
+        let excluded = |block: &Value| keeps_original(block) || crate::page::mask::ocr_review::suppressed(block);
         let previously_excluded: Vec<_> = array(&page["blocks"]).iter().map(excluded).collect();
         let fields = values.as_object().context("invalid edit fields")?;
         if let Some(keep) = values["keep_original"].as_bool() {
@@ -459,7 +461,7 @@ impl Runtime{
             if fields.contains_key("source") || fields.contains_key("translation") {
                 block["ocr_confirmed"] = json!(true);
                 block.as_object_mut().unwrap().remove("retranslation_error");
-                if !crate::translation::saved_glossary_echo(block, &block["translation"]) {
+                if !crate::translate::protocol::saved_glossary_echo(block, &block["translation"]) {
                     block.as_object_mut().unwrap().remove("glossary_verbatim");
                 }
             }
@@ -483,9 +485,9 @@ impl Runtime{
             // A manual line supersedes its old full-dialogue display mapping.
             structure::sync(&mut page)?;
         }
-        crate::translation_cache::mark_manual(&mut page);
+        crate::store::translation_cache::mark_manual(&mut page);
         persistence::atomic_json(&cache,&page)?;
-        if crate::translation::audit_cache(&mut page, None) { structure::sync(&mut page)?; }
+        if crate::translate::protocol::audit_cache(&mut page, None) { structure::sync(&mut page)?; }
         Ok(json!({"cache":cache,"page":page,"revision":format!("{:x}",Sha256::digest(std::fs::read(&cache)?))}))
     }
     pub async fn release_export(&self, session: &str, render_idle: bool) {
@@ -660,7 +662,7 @@ for line in sys.stdin:
             {"id":"1","box":[4,4,32,32],"source":"こんにちは","translation":""}]}))?;
         let loaded = runtime.load_page(&image, &image, "text").await?;
         let display = runtime.display_page(&image, &cache, loaded["revision"].as_str()).await?;
-        assert!(crate::ocr_review::suppressed(&loaded["page"]["blocks"][0]));
+        assert!(crate::page::mask::ocr_review::suppressed(&loaded["page"]["blocks"][0]));
         assert!(display["reply"]["preserved"].get("1").is_some());
         Ok(())
     }
@@ -679,7 +681,7 @@ for line in sys.stdin:
         let page = &edited["page"];
         assert_eq!(page["blocks"][0]["translation"], "旧机翻");
         assert_eq!(page["blocks"][0].get("translation_config_override"), Some(&Value::Null));
-        assert!(translate_pipeline::needs_translation(&page["blocks"][0], &config, false));
+        assert!(pipeline::needs_translation(&page["blocks"][0], &config, false));
         assert_eq!(page["blocks"][1]["translation"], "手改");
         Ok(())
     }

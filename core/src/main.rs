@@ -1,38 +1,13 @@
-mod background;
-mod cache_policy;
-mod compat;
-mod display_cache;
-mod export_preflight;
-mod geometry;
-mod glossary;
-mod imaging;
-mod ink;
-mod local_engine;
-mod model_images;
-mod model_session;
-mod models;
-mod ocr;
-mod ocr_review;
-mod ocr_reconciliation;
-mod overlay;
-mod panels;
-mod persistence;
-mod preserved_bubbles;
-mod protocol;
-mod raster;
-mod reading;
-mod runtime;
-mod server;
-mod super_resolution;
-mod service;
-mod structure;
-mod texture;
-mod translate_pipeline;
-mod translation;
-mod translation_cache;
-mod vision_decode;
-mod vision_image;
-mod vision_pipeline;
+pub(crate) mod compat;
+pub(crate) mod image;
+pub(crate) mod jsonl;
+pub(crate) mod models;
+pub(crate) mod page;
+pub(crate) mod runtime;
+pub(crate) mod server;
+pub(crate) mod store;
+pub(crate) mod super_resolution;
+pub(crate) mod translate;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -246,18 +221,18 @@ enum Operation {
 async fn main() -> Result<()> {
     match Cli::parse().command {
         Operation::Serve { cache_root,assets_root,seed_root,python,worker,weights,ollama } => {
-            server::serve(runtime::Runtime::new(&cache_root,&assets_root,seed_root.as_deref(),&python,&worker,&weights,ollama)?).await?;
+            crate::server::serve(crate::runtime::Runtime::new(&cache_root,&assets_root,seed_root.as_deref(),&python,&worker,&weights,ollama)?).await?;
         }
         Operation::Recognize { images,output,python,worker,weights,release_between_pages } => {
             // This development batch entrypoint never replaces prior output.
             std::fs::create_dir(&output)?;
-            let mut models=model_images::ImageModels::new(&python,&worker,&weights)?;
+            let mut models=crate::models::images::ImageModels::new(&python,&worker,&weights)?;
             let mut replies=vec![];
             for image in images {
                 let started=std::time::Instant::now();
-                let page=ocr::recognize(&image,&mut models).await?;
-                let target=persistence::cache_path(&image,&output)?;
-                persistence::atomic_json(&target,&page)?;
+                let page=crate::page::layout::ocr::recognize(&image,&mut models).await?;
+                let target=crate::store::persistence::cache_path(&image,&output)?;
+                crate::store::persistence::atomic_json(&target,&page)?;
                 replies.push(json!({"image":image,"cache":target,"seconds":started.elapsed().as_secs_f64()}));
                 if release_between_pages {models.release_ocr().await?;}
             }
@@ -269,12 +244,12 @@ async fn main() -> Result<()> {
                 serde_json::from_slice(&std::fs::read(requests)?)?;
             let mut replies = vec![];
             for request in requests {
-                replies.push(vision_pipeline::probe(&request).await?);
+                replies.push(crate::translate::vision::probe(&request).await?);
             }
             println!("{}", serde_json::to_string(&replies)?);
         }
         Operation::VisionImage { image } => {
-            let encoded = vision_image::encode(&image)?;
+            let encoded = crate::image::vision_input::encode(&image)?;
             println!(
                 "{}",
                 json!({"url":encoded.url,"width":encoded.width,"height":encoded.height})
@@ -285,7 +260,7 @@ async fn main() -> Result<()> {
                 serde_json::from_slice(&std::fs::read(requests)?)?;
             let mut replies = vec![];
             for request in requests {
-                replies.push(translate_pipeline::probe(&request).await?);
+                replies.push(crate::translate::pipeline::probe(&request).await?);
             }
             println!("{}", serde_json::to_string(&replies)?);
         }
@@ -305,24 +280,24 @@ async fn main() -> Result<()> {
             block_id,
         } => {
             let mut page = serde_json::from_slice(&std::fs::read(cache)?)?;
-            let service = service::TranslationService::new(&provider, base_url.as_deref(), None)?;
+            let service = crate::translate::client::TranslationService::new(&provider, base_url.as_deref(), None)?;
             // Empty, skipped and fully edited pages intentionally need no
             // translation checkpoints, but still have a valid destination.
-            persistence::atomic_json(&destination, &page)?;
-            let options = translate_pipeline::Options {
+            crate::store::persistence::atomic_json(&destination, &page)?;
+            let options = crate::translate::pipeline::Options {
                 model: &model,
                 unit: &unit,
                 batch_size,
                 block_id: block_id.as_deref(),
                 image: image.as_deref(),
             };
-            let mut observer = persistence::FileObserver {
+            let mut observer = crate::store::persistence::FileObserver {
                 destination: &destination,
                 status: status.as_deref(),
                 metrics: metrics.as_deref(),
             };
             let outcome = if vision {
-                vision_pipeline::translate(
+                crate::translate::vision::translate(
                     &mut page,
                     image.as_deref().expect("clap requires image"),
                     image.as_deref(),
@@ -334,7 +309,7 @@ async fn main() -> Result<()> {
                 )
                 .await
             } else {
-                translate_pipeline::translate(&mut page, &service, &options, &mut observer).await
+                crate::translate::pipeline::translate(&mut page, &service, &options, &mut observer).await
             };
             match outcome {
                 Ok(()) => println!("{}", json!({"ok":true,"cache":destination})),
@@ -350,7 +325,7 @@ async fn main() -> Result<()> {
         Operation::OverlayProbe { image, cache, mode } => {
             let mut page: serde_json::Value = serde_json::from_slice(&std::fs::read(cache)?)?;
             if mode == "adjacent" {
-                let gray = imaging::decode_gray(
+                let gray = crate::image::codec::decode_gray(
                     image
                         .as_deref()
                         .ok_or_else(|| anyhow::anyhow!("image required"))?,
@@ -359,10 +334,10 @@ async fn main() -> Result<()> {
                 let second = serde_json::from_value(page["second"].clone())?;
                 println!(
                     "{}",
-                    overlay::adjacent(&gray, first, second, compat::truth(&page["vertical"]))?
+                    crate::page::layout::overlay::adjacent(&gray, first, second, crate::compat::truth(&page["vertical"]))?
                 );
             } else {
-                let changed = overlay::ensure(&mut page, image.as_deref())?;
+                let changed = crate::page::layout::overlay::ensure(&mut page, image.as_deref())?;
                 println!(
                     "{}",
                     serde_json::to_string(&json!({"changed":changed,"page":page}))?
@@ -374,7 +349,7 @@ async fn main() -> Result<()> {
                 serde_json::from_slice(&std::fs::read(requests)?)?;
             let replies: Vec<_> = requests
                 .iter()
-                .map(|r| match translation::protocol_probe(r) {
+                .map(|r| match crate::translate::protocol::protocol_probe(r) {
                     Ok(value) => json!({"ok":true,"value":value}),
                     Err(e) => json!({"ok":false,"error":e.to_string()}),
                 })
@@ -386,7 +361,7 @@ async fn main() -> Result<()> {
                 serde_json::from_slice(&std::fs::read(requests)?)?;
             let mut replies = vec![];
             for request in requests {
-                replies.push(match service::probe(&request).await {
+                replies.push(match crate::translate::client::probe(&request).await {
                     Ok(value) => json!({"ok":true,"value":value}),
                     Err(e) => json!({"ok":false,"error":e.to_string()}),
                 });
@@ -394,7 +369,7 @@ async fn main() -> Result<()> {
             println!("{}", serde_json::to_string(&replies)?);
         }
         Operation::ListModels { provider, base_url } => {
-            let reply = match service::TranslationService::new(&provider, base_url.as_deref(), None)
+            let reply = match crate::translate::client::TranslationService::new(&provider, base_url.as_deref(), None)
             {
                 Ok(service) => service.list_models().await,
                 Err(e) => Err(e),
@@ -419,19 +394,19 @@ async fn main() -> Result<()> {
             let image_bytes=std::fs::read(&image)?;
             let cache_bytes=std::fs::read(&cache)?;
             let page:serde_json::Value=serde_json::from_slice(&cache_bytes)?;
-            let store=assets_dir.map(|root|display_cache::Store{root,weights:weights.as_ref().expect("required model weights").clone()});
+            let store=assets_dir.map(|root|crate::runtime::display_cache::Store{root,weights:weights.as_ref().expect("required model weights").clone()});
             let key=store.as_ref().map(|store|store.key(&image_bytes,&cache_bytes)).transpose()?;
             if let Some(reply)=store.as_ref().and_then(|store|store.load(key.as_deref().unwrap())){
                 println!("{}",serde_json::to_string(&reply)?);return Ok(());
             }
             let mut models =
                 if let (Some(python), Some(worker), Some(weights)) = (python, worker, weights) {
-                    Some(model_images::ImageModels::new(&python, &worker, &weights)?)
+                    Some(crate::models::images::ImageModels::new(&python, &worker, &weights)?)
                 } else {
                     None
                 };
-            let source=text_mask.as_deref().map(imaging::decode_gray).transpose()?;
-            let reply=display_cache::generate(&image_bytes,&page,source,models.as_mut(),store.as_ref()).await?;
+            let source=text_mask.as_deref().map(crate::image::codec::decode_gray).transpose()?;
+            let reply=crate::runtime::display_cache::generate(&image_bytes,&page,source,models.as_mut(),store.as_ref()).await?;
             if let Some(store)=&store{store.save(key.as_deref().unwrap(),&reply)?;}
             if let Some(models) = models {
                 models.shutdown().await?;
@@ -446,37 +421,37 @@ async fn main() -> Result<()> {
             worker,
             weights,
         } => {
-            let color = imaging::decode_color(&image)?;
-            let gray = imaging::display_gray(&image)?;
-            let source = mask.as_deref().map(imaging::decode_gray).transpose()?;
+            let color = crate::image::codec::decode_color(&image)?;
+            let gray = crate::image::codec::display_gray(&image)?;
+            let source = mask.as_deref().map(crate::image::codec::decode_gray).transpose()?;
             let requests: Vec<serde_json::Value> =
                 serde_json::from_slice(&std::fs::read(requests)?)?;
             let mut models =
                 if let (Some(python), Some(worker), Some(weights)) = (python, worker, weights) {
-                    Some(model_images::ImageModels::new(&python, &worker, &weights)?)
+                    Some(crate::models::images::ImageModels::new(&python, &worker, &weights)?)
                 } else {
                     None
                 };
             let mut replies = vec![];
             for request in requests {
-                let boxes: Vec<ink::Box4> = serde_json::from_value(request["boxes"].clone())?;
+                let boxes: Vec<crate::page::mask::ink::Box4> = serde_json::from_value(request["boxes"].clone())?;
                 let clip = request["clip_path"]
                     .as_str()
-                    .map(|path| imaging::decode_gray(std::path::Path::new(path)))
+                    .map(|path| crate::image::codec::decode_gray(std::path::Path::new(path)))
                     .transpose()?;
                 let origin: [i32; 2] = serde_json::from_value(
                     request.get("clip_origin").cloned().unwrap_or(json!([0, 0])),
                 )?;
-                let plan = background::prepare(
+                let plan = crate::page::inpaint::background::prepare(
                     &gray,
                     &boxes,
                     clip.as_ref().map(|m| (m, origin)),
-                    compat::truth(&request["textured"]),
+                    crate::compat::truth(&request["textured"]),
                     source.as_ref(),
                 )?;
                 replies.push(
                     plan.render(
-                        if compat::truth(&request["color"]) {
+                        if crate::compat::truth(&request["color"]) {
                             Some(&color)
                         } else {
                             None
@@ -496,26 +471,26 @@ async fn main() -> Result<()> {
             requests,
             mask,
         } => {
-            let gray = imaging::display_gray(&image)?;
-            let source = mask.as_deref().map(imaging::decode_gray).transpose()?;
+            let gray = crate::image::codec::display_gray(&image)?;
+            let source = mask.as_deref().map(crate::image::codec::decode_gray).transpose()?;
             let requests: Vec<serde_json::Value> =
                 serde_json::from_slice(&std::fs::read(requests)?)?;
             let mut replies = vec![];
             for request in requests {
-                let boxes: Vec<ink::Box4> = serde_json::from_value(request["boxes"].clone())?;
+                let boxes: Vec<crate::page::mask::ink::Box4> = serde_json::from_value(request["boxes"].clone())?;
                 let clip = request["clip_path"]
                     .as_str()
-                    .map(|path| imaging::decode_gray(std::path::Path::new(path)))
+                    .map(|path| crate::image::codec::decode_gray(std::path::Path::new(path)))
                     .transpose()?;
                 let origin: [i32; 2] = serde_json::from_value(
                     request.get("clip_origin").cloned().unwrap_or(json!([0, 0])),
                 )?;
                 replies.push(
-                    background::prepare(
+                    crate::page::inpaint::background::prepare(
                         &gray,
                         &boxes,
                         clip.as_ref().map(|m| (m, origin)),
-                        compat::truth(&request["textured"]),
+                        crate::compat::truth(&request["textured"]),
                         source.as_ref(),
                     )?
                     .snapshot()?,
@@ -525,30 +500,30 @@ async fn main() -> Result<()> {
         }
         Operation::GeometryProbe { image, cache, mask } => {
             let page: serde_json::Value = serde_json::from_slice(&std::fs::read(cache)?)?;
-            let gray = imaging::display_gray(&image)?;
-            let source = mask.as_deref().map(imaging::decode_gray).transpose()?;
+            let gray = crate::image::codec::display_gray(&image)?;
+            let source = mask.as_deref().map(crate::image::codec::decode_gray).transpose()?;
             use opencv::prelude::*;
-            let blocks = compat::array(&page["blocks"]);
-            let preserved = ink::preserved_markers(&page);
+            let blocks = crate::compat::array(&page["blocks"]);
+            let preserved = crate::page::mask::ink::preserved_markers(&page);
             let boxes: Vec<_> = blocks
                 .iter()
                 .map(|b| {
-                    if preserved.get(compat::text(&b["id"])).is_some() {
+                    if preserved.get(crate::compat::text(&b["id"])).is_some() {
                         None
                     } else {
-                        ink::clipped_box(b, gray.cols(), gray.rows())
+                        crate::page::mask::ink::clipped_box(b, gray.cols(), gray.rows())
                     }
                 })
                 .collect();
             let (boxes, _) =
-                ink::complete_vertical_strokes(&gray, &boxes, blocks, source.as_ref())?;
-            let bubbles = geometry::bubbles(&gray, &boxes)?;
-            let narrations = geometry::narration_groups(&gray, blocks, &boxes, &bubbles)?;
+                crate::page::mask::ink::complete_vertical_strokes(&gray, &boxes, blocks, source.as_ref())?;
+            let bubbles = crate::page::mask::geometry::bubbles(&gray, &boxes)?;
+            let narrations = crate::page::mask::geometry::narration_groups(&gray, blocks, &boxes, &bubbles)?;
             let results: Result<Vec<_>> = bubbles.iter().map(|c| c.snapshot(&boxes)).collect();
             let narration_results: Result<Vec<_>> =
                 narrations.iter().map(|c| c.snapshot(&boxes)).collect();
-            let cached: Result<Vec<_>> = compat::array(&page["overlay_regions"]).iter().map(|r| {
-                let candidate = geometry::cached_shape(r, gray.cols(), gray.rows())?;
+            let cached: Result<Vec<_>> = crate::compat::array(&page["overlay_regions"]).iter().map(|r| {
+                let candidate = crate::page::mask::geometry::cached_shape(r, gray.cols(), gray.rows())?;
                 use sha2::{Digest, Sha256};
                 candidate.map(|c| Ok(json!({"origin": c.origin, "area": c.area,
                     "mask_shape": [c.mask.rows(), c.mask.cols()], "mask_sha256": format!("{:x}", Sha256::digest(c.mask.data_bytes()?))}))).transpose()
@@ -560,28 +535,28 @@ async fn main() -> Result<()> {
         }
         Operation::InkProbe { image, cache, mask } => {
             let page = serde_json::from_slice(&std::fs::read(cache)?)?;
-            let gray = imaging::display_gray(&image)?;
-            let source = mask.as_deref().map(imaging::decode_gray).transpose()?;
-            println!("{}", ink::probe(&page, &gray, source.as_ref())?);
+            let gray = crate::image::codec::display_gray(&image)?;
+            let source = mask.as_deref().map(crate::image::codec::decode_gray).transpose()?;
+            println!("{}", crate::page::mask::ink::probe(&page, &gray, source.as_ref())?);
         }
         Operation::StructureProbe { image, cache, mode } => {
             let mut page = serde_json::from_slice(&std::fs::read(cache)?)?;
             match mode.as_str() {
-                "build" => structure::build(&mut page)?,
-                "sync" => structure::sync(&mut page)?,
-                _ => structure::ensure(&mut page, image.as_deref())?,
+                "build" => crate::page::layout::structure::build(&mut page)?,
+                "sync" => crate::page::layout::structure::sync(&mut page)?,
+                _ => crate::page::layout::structure::ensure(&mut page, image.as_deref())?,
             }
             println!("{}", serde_json::to_string(&page)?);
         }
         Operation::PanelProbe { image, cache } => {
             let mut page = serde_json::from_slice(&std::fs::read(cache)?)?;
-            panels::ensure(&mut page, image.as_deref())?;
+            crate::page::layout::panels::ensure(&mut page, image.as_deref())?;
             println!("{}", serde_json::to_string(&page)?);
         }
         Operation::ImageProbe { images } => {
             let results: Result<Vec<_>> = images
                 .iter()
-                .map(|path| imaging::image_probe(path))
+                .map(|path| crate::image::codec::image_probe(path))
                 .collect();
             println!("{}", serde_json::to_string(&results?)?);
         }
@@ -592,7 +567,7 @@ async fn main() -> Result<()> {
         } => {
             let directory = tempfile::tempdir()?;
             let worker =
-                models::ModelWorker::spawn(&python, &worker, directory.path(), &weights).await?;
+                crate::models::worker::ModelWorker::spawn(&python, &worker, directory.path(), &weights).await?;
             worker.shutdown().await?;
             println!(
                 "{}",
@@ -608,7 +583,7 @@ async fn main() -> Result<()> {
         } => {
             let jobs: Vec<serde_json::Value> = serde_json::from_slice(&std::fs::read(requests)?)?;
             let mut worker =
-                models::ModelWorker::spawn(&python, &worker, &workspace, &weights).await?;
+                crate::models::worker::ModelWorker::spawn(&python, &worker, &workspace, &weights).await?;
             let mut replies = Vec::with_capacity(jobs.len());
             for job in jobs {
                 replies.push(

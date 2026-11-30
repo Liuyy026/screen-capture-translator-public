@@ -1,6 +1,10 @@
 //! Bounded JSONL application service. Rust owns processing queues, cancellation,
 //! per-page retries, model lifetime and cache writes. No credentials are logged.
-use crate::{persistence,protocol,runtime::{Runtime,ProcessOptions,PageVersion},service::TranslationService,translate_pipeline::Observer};
+use crate::store::persistence;
+use crate::jsonl;
+use crate::runtime::{Runtime,ProcessOptions,PageVersion};
+use crate::translate::client::TranslationService;
+use crate::translate::pipeline::Observer;
 use anyhow::{Result,Context,ensure,bail};
 use serde_json::{Value,json};
 use std::{collections::HashMap,path::{Path,PathBuf},sync::Arc};
@@ -13,10 +17,8 @@ struct RegisteredJob {
 type Registry=Arc<Mutex<HashMap<String, RegisteredJob>>>;
 struct Job {id:String,request:Value,cancel:watch::Receiver<bool>}
 
-#[path = "server_chapter_ocr.rs"]
-mod chapter_ocr;
-#[path = "server_process.rs"]
-mod process;
+pub(crate) mod chapter_ocr;
+pub(crate) mod process;
 
 struct Events {id:String,image:String,cache:PathBuf,output:mpsc::Sender<Value>}
 impl Events{
@@ -67,8 +69,8 @@ async fn execute(runtime:&Runtime,job:&Job,output:&mpsc::Sender<Value>,display_g
     let r=&job.request;
     match required(r,"op")?{
         "refresh_chapter_ocr" => chapter_ocr::execute(runtime, job, output).await,
-        "glossary_list" => Ok(serde_json::to_value(crate::glossary::list(Path::new(required(r, "chapter")?))?)?),
-        "glossary_save" | "glossary_remove" => crate::glossary::change(r, r["op"] == "glossary_remove").await,
+        "glossary_list" => Ok(serde_json::to_value(crate::translate::glossary::list(Path::new(required(r, "chapter")?))?)?),
+        "glossary_save" | "glossary_remove" => crate::translate::glossary::change(r, r["op"] == "glossary_remove").await,
         "glossary_scan_page" => {
             let settings = serde_json::from_value(r.get("super_resolution").cloned().unwrap_or(json!({})))?;
             runtime.glossary_scan_page(Path::new(required(r, "image")?), required(r, "mode")?, &settings)
@@ -127,7 +129,7 @@ async fn execute(runtime:&Runtime,job:&Job,output:&mpsc::Sender<Value>,display_g
         "chapter_layout_page" => {
             let settings = serde_json::from_value(r.get("super_resolution").cloned().unwrap_or(json!({})))?;
             let expected = r.get("expected_fingerprint").map(|value| value.as_str()
-                .filter(|s| crate::cache_policy::hex_key(s)).context("无效导出预检凭据")).transpose()?;
+                .filter(|s| crate::store::cache_policy::hex_key(s)).context("无效导出预检凭据")).transpose()?;
             let allow_work = r.get("allow_model_work").map(|value| value.as_bool().context("无效排版检查选项"))
                 .transpose()?.unwrap_or(false);
             // Serialize with the display worker only for user-initiated generation.
@@ -145,7 +147,7 @@ async fn execute(runtime:&Runtime,job:&Job,output:&mpsc::Sender<Value>,display_g
             let settings:crate::super_resolution::Settings=serde_json::from_value(r["super_resolution"].clone())?;
             ensure!(settings.engine != "off", "请选择超分引擎");
             let expected = r.get("expected_fingerprint").map(|v| v.as_str()
-                .filter(|s| crate::cache_policy::hex_key(s)).context("无效导出预检凭据")).transpose()?;
+                .filter(|s| crate::store::cache_policy::hex_key(s)).context("无效导出预检凭据")).transpose()?;
             let reply = runtime.chapter_export_page(Path::new(required(r,"image")?),r["mode"].as_str().unwrap_or("text"),
                 &settings, session, expected).await?;
             runtime.cache_policy.pin_export(session, Path::new(required(&reply, "effective_image")?))?;
@@ -257,7 +259,7 @@ pub async fn serve(runtime:Runtime)->Result<()>{
     loop{
         while tasks.try_join_next().is_some(){}
         // Chapter requests may contain the current and preceding paths per page.
-        let read=protocol::line(&mut input,4*1024*1024);
+        let read=jsonl::line(&mut input,4*1024*1024);
         tokio::pin!(read);
         let next=loop {tokio::select! {
             result=&mut read=>break result,

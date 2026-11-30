@@ -52,7 +52,7 @@ impl Store{
         ensure!(["conservative","standard","denoise"].contains(&s.preset.as_str()),"未知增强预设");
         ensure!(s.engine!="metalfx"||s.preset=="standard","MetalFX 仅支持 standard 预设");
         let _guard=self.gate.lock().await;
-        let image=crate::imaging::decode_color(input)?;
+        let image=crate::image::codec::decode_color(input)?;
         let Some((w,h))=dimensions(image.cols() as u32,image.rows() as u32,s)? else{return Ok(input.to_owned())};
         let exe=self.helpers.join(format!("koma-sr-{}",s.engine));
         let capability=invoke(&exe,&["--capabilities".into()]).await?;
@@ -66,10 +66,10 @@ impl Store{
             let valid=(||->Result<bool>{
                 let metadata:Value=serde_json::from_slice(&std::fs::read(directory.join("identity.json"))?)?;
                 let hash=format!("{:x}",Sha256::digest(std::fs::read(&target)?));
-                let check=crate::imaging::decode_color(&target)?;
+                let check=crate::image::codec::decode_color(&target)?;
                 Ok(metadata["identity"]==identity&&metadata["output_sha256"]==hash&&check.cols()==w as i32&&check.rows()==h as i32)
             })().unwrap_or(false);
-            if valid{let _=crate::cache_policy::touch_sr(&directory);return Ok(target)}
+            if valid{let _=crate::store::cache_policy::touch_sr(&directory);return Ok(target)}
         }
         let temp=tempfile::Builder::new().prefix("inference-").tempdir_in(&directory)?;
         let output=temp.path().join("output.png");
@@ -84,9 +84,9 @@ impl Store{
             }
         }
         ensure!(identity["source_sha256"]==format!("{:x}",Sha256::digest(std::fs::read(input)?)),"增强期间原文件发生变化，请重试");
-        let check=crate::imaging::decode_color(&output)?;ensure!(check.cols()==w as i32&&check.rows()==h as i32,"增强输出尺寸不匹配");
-        crate::persistence::atomic_json(&directory.join("identity.json"),&json!({"identity":identity,"result":result,"output_sha256":format!("{:x}",Sha256::digest(std::fs::read(&output)?))}))?;
-        std::fs::rename(output,&target)?;let _=crate::cache_policy::touch_sr(&directory);Ok(target)
+        let check=crate::image::codec::decode_color(&output)?;ensure!(check.cols()==w as i32&&check.rows()==h as i32,"增强输出尺寸不匹配");
+        crate::store::persistence::atomic_json(&directory.join("identity.json"),&json!({"identity":identity,"result":result,"output_sha256":format!("{:x}",Sha256::digest(std::fs::read(&output)?))}))?;
+        std::fs::rename(output,&target)?;let _=crate::store::cache_policy::touch_sr(&directory);Ok(target)
     }
 }
 #[cfg(test)]
