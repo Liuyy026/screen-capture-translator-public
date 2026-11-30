@@ -1,9 +1,10 @@
 //! Native translation orchestration. The page is caller-owned; every completed
 //! batch is checkpointed through an observer, suitable for resumable queued work.
-use crate::compat::{array, keeps_original, text, truth};
+use crate::compat::{array, digest, keeps_original, text, truth};
 use crate::page::layout::overlay;
 use crate::translate::client::TranslationService;
 use crate::page::layout::structure;
+use crate::store::persistence::{append_metric, atomic_json};
 use crate::translate::protocol;
 use anyhow::{Result, bail, ensure};
 use serde_json::{Map, Value, json};
@@ -28,6 +29,29 @@ pub trait Observer {
     fn progress(&mut self, message: &str) -> Result<()>;
     fn save(&mut self, page: &Value) -> Result<()>;
     fn metrics(&mut self, event: &Value) -> Result<()>;
+}
+
+pub struct FileObserver<'a> {
+    pub destination: &'a Path,
+    pub status: Option<&'a Path>,
+    pub metrics: Option<&'a Path>,
+}
+impl Observer for FileObserver<'_> {
+    fn progress(&mut self, message: &str) -> Result<()> {
+        if let Some(path) = self.status {
+            atomic_json(path, &serde_json::json!({"message":message}))?;
+        }
+        Ok(())
+    }
+    fn save(&mut self, page: &Value) -> Result<()> {
+        atomic_json(self.destination, page)
+    }
+    fn metrics(&mut self, event: &Value) -> Result<()> {
+        if let Some(path) = self.metrics {
+            append_metric(path, event)?;
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn remove(value: &mut Value, keys: &[&str]) {
@@ -56,12 +80,49 @@ pub(super) fn save_results(
     observer.save(page)
 }
 
+// This digest is embedded only for a translated one-to-one match whose old
+// review was actually acknowledged. Explicit retries and edits can replace
+// it. A subsequent automatic batch checks the evidence in its current block.
+pub(crate) fn translation_evidence(block: &Value) -> String {
+    digest(
+        &json!([
+            block["id"],
+            block["source"],
+            block["translation"],
+            block["box"],
+            block["source_boxes"],
+            block["ocr_review"]["code"],
+            block["ocr_change"],
+            block["vision_source"],
+            block["source_translation_pending"],
+            block["retranslation_error"],
+            block["error"],
+            block["quality_warnings"],
+            block["dialogue_translation"],
+            block["dialogue_member_ids"]
+        ]),
+        false,
+    )
+}
+
+pub(crate) const BATCH_PROTECTION: &str = "_koma_batch_confirmation";
+
+pub(crate) fn refresh_confirmed_translation(block: &Value) -> bool {
+    block["translation"]
+        .as_str()
+        .is_some_and(|s| !s.trim().is_empty())
+        && block[BATCH_PROTECTION]
+            .as_str()
+            .or_else(|| block["ocr_refresh_confirmation"]["translation_evidence"].as_str())
+            .is_some_and(|saved| saved == translation_evidence(block))
+}
+
 fn has_content(block: &Value) -> bool {
     truth(&block["translation"]) && !truth(&block["error"])
 }
 pub(crate) fn allowed(block: &Value, block_id: Option<&str>) -> bool {
     !truth(&block["edited"])
-        && (block_id.is_some() || !crate::runtime::refresh_confirmed_translation(block))
+        && (block_id.is_some() || !refresh_confirmed_translation(block))
         && !keeps_original(block)
         && !crate::page::mask::ocr_review::suppressed(block)
         && block["overlay"] != "skip"
@@ -444,7 +505,7 @@ pub async fn translate(
                         let value = &mapping[&text(&b["id"])];
                         let error = protocol::translation_error(value);
                         ensure!(error.is_empty(), "{error}");
-                        ensure!(!protocol::same_as_source(&b["source"], value)
+                        ensure!(!crate::page::block::same_as_source(&b["source"], value)
                             || protocol::approved_verbatim_term(&b["source"], value, &glossary).is_some(), "{}", protocol::ECHO_ERROR);
                     }
                 }

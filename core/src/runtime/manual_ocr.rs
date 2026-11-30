@@ -1,13 +1,13 @@
 //! A selected rectangle is read from the original pixels. The preview never
 //! publishes a page. Confirmation is bound to the same source and revision.
 use super::{
-    PageRevisionChanged, Runtime, cache_source_digest, committed_page, page_source, read_page_image,
+    Runtime, cache_source_digest, committed_page, page_source, read_page_image,
 };
 use crate::compat::{array, keeps_original, valid_box};
 use crate::image::codec;
 use crate::page::mask::ink::{self, Box4};
 use crate::page::layout::overlay;
-use crate::store::persistence;
+use crate::store::persistence::{self, PageRevisionChanged};
 use crate::page::layout::structure;
 use anyhow::{Context, Result, ensure};
 use opencv::{core::Mat, imgcodecs, prelude::*};

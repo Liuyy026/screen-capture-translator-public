@@ -76,8 +76,8 @@ impl Runtime {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::persistence;
-    use crate::runtime::{PageRevisionChanged, review_ocr, tests::isolated_runtime};
+    use crate::store::persistence::{self, PageRevisionChanged};
+    use crate::runtime::{review_ocr, tests::isolated_runtime};
     use serde_json::json;
 
     #[tokio::test]

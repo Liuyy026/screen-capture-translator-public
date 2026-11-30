@@ -4,7 +4,7 @@ use crate::compat::{array,keeps_original,truth};
 use crate::models::images::ImageModels;
 use crate::page::layout::ocr;
 use crate::page::layout::overlay;
-use crate::store::persistence;
+use crate::store::persistence::{self, PageRevisionChanged};
 use crate::page::mask::preserved_bubbles;
 use crate::translate::client::TranslationService;
 use crate::page::layout::structure;
@@ -23,7 +23,6 @@ pub(crate) mod manual_ocr;
 pub(crate) mod page_history;
 pub(crate) mod glossary_review;
 pub(crate) mod proofreading;
-pub(crate) use proofreading::refresh_confirmed_translation;
 
 pub struct Runtime{
     pub cache_root:PathBuf,
@@ -132,17 +131,6 @@ fn committed_page(cache: &Path) -> Result<Option<(Value, String)>> {
     };
     Ok(Some((persistence::parse_page(&bytes)?, format!("{:x}", Sha256::digest(&bytes)))))
 }
-
-#[derive(Debug)]
-pub struct PageRevisionChanged;
-
-impl std::fmt::Display for PageRevisionChanged {
-    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        out.write_str("页面已更新，请重新载入后再试。")
-    }
-}
-
-impl std::error::Error for PageRevisionChanged {}
 
 fn upgrade_original_selections(page: &mut Value, image: &Path, cache: &Path) -> Result<bool> {
     let ids = preserved_bubbles::legacy_ids(page);
@@ -461,7 +449,7 @@ impl Runtime{
             if fields.contains_key("source") || fields.contains_key("translation") {
                 block["ocr_confirmed"] = json!(true);
                 block.as_object_mut().unwrap().remove("retranslation_error");
-                if !crate::translate::protocol::saved_glossary_echo(block, &block["translation"]) {
+                if !crate::page::block::saved_glossary_echo(block, &block["translation"]) {
                     block.as_object_mut().unwrap().remove("glossary_verbatim");
                 }
             }
@@ -736,7 +724,7 @@ for line in sys.stdin:
         ] {
             persistence::atomic_json(&cache, &invalid)?;
             let before = std::fs::read(&cache)?;
-            let mut writer = persistence::FileObserver { destination:&cache, status:None, metrics:None };
+            let mut writer = pipeline::FileObserver { destination:&cache, status:None, metrics:None };
             assert!(runtime.process_page(&image, &Default::default(), &cache, &options, &service, &mut writer).await.is_err());
             assert!(runtime.load_page(&image, &image, "vision").await.is_err());
             assert!(!vision_cache.exists());
@@ -765,7 +753,7 @@ for line in sys.stdin:
             let options = ProcessOptions { operation:"translate", mode:"text", model:"unused", block_id:Some("1"),
                 previous_image:None, expected_page:Some(PageVersion { cache:&cache, revision:&revision }),
                 unit:"blocks", batch_size:8, retry:true, reuse_ocr:false };
-            let mut observer = persistence::FileObserver { destination:&cache, status:None, metrics:None };
+            let mut observer = pipeline::FileObserver { destination:&cache, status:None, metrics:None };
             let guard = runtime.cache_policy.lock_page(&cache).await?;
             let settings = crate::super_resolution::Settings::default();
             let processing = runtime.process_page(&image, &settings, &cache, &options, &service, &mut observer);
@@ -804,7 +792,7 @@ for line in sys.stdin:
         for mode in ["text", "vision"] {
             let cache = runtime.cache_for(&image, mode)?;
             persistence::atomic_json(&cache, &page)?;
-            let mut writer = persistence::FileObserver { destination: &cache, status: None, metrics: None };
+            let mut writer = pipeline::FileObserver { destination: &cache, status: None, metrics: None };
             let mut options = ProcessOptions { operation: "ocr", mode, model: "unused", block_id: None,
                 previous_image: None, expected_page: None, unit: "blocks", batch_size: 8, retry: false, reuse_ocr: false };
             runtime.process_page(&image, &Default::default(), &cache, &options, &service, &mut writer).await?;

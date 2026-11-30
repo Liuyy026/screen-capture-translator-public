@@ -6,7 +6,7 @@ use crate::image::codec;
 use crate::page::mask::ink::Box4;
 use crate::page::mask::preserved_bubbles;
 use crate::image::raster::*;
-use crate::translate::protocol;
+use crate::page::block;
 use anyhow::Result;
 use opencv::{core::Mat, imgproc, prelude::*};
 use serde_json::{Value, json};
@@ -351,7 +351,7 @@ pub fn ensure_gray(page: &mut Value, gray: Option<&Mat>) -> Result<bool> {
                 continue;
             };
             let mut candidate = component(gray, b)?;
-            if candidate.is_none() && !protocol::low_impact(&blocks[i]["source"], false) {
+            if candidate.is_none() && !block::low_impact(&blocks[i]["source"], false) {
                 candidate = rectangle(gray, b)?;
             }
             if let Some(mut p) = candidate {
@@ -468,7 +468,7 @@ pub fn ensure_gray(page: &mut Value, gray: Option<&Mat>) -> Result<bool> {
             if assigned.contains(&i) {
                 continue;
             }
-            if block["manual_ocr_boxes"].is_null() && protocol::low_impact(&block["source"], false) {
+            if block["manual_ocr_boxes"].is_null() && block::low_impact(&block["source"], false) {
                 mark(
                     block,
                     "skip",

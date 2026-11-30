@@ -535,7 +535,7 @@ mod tests {
         fs::write(&image, b"image replaced during the wait")?;
         drop(writer);
         let error = applying.await.unwrap_err();
-        assert!(error.is::<super::super::PageRevisionChanged>());
+        assert!(error.is::<crate::store::persistence::PageRevisionChanged>());
         assert_eq!(fs::read(&cache)?, before);
         fs::write(&image, b"opaque fixture image one")?;
 

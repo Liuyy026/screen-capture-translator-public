@@ -1,13 +1,14 @@
 //! Inspect a saved reader page. Acknowledgements are independent of the mutable
 //! translation and OCR undo history, and name the exact evidence the reader saw.
 use super::{
-    PageRevisionChanged, Runtime, cache_source_digest, export_source, migrate_preserved_ids,
+    Runtime, cache_source_digest, export_source, migrate_preserved_ids,
     read_page_image, review_ocr_bytes,
 };
 use crate::compat::{array, digest, keeps_original, truth};
 use crate::page::mask::ocr_review;
-use crate::store::persistence;
+use crate::store::persistence::{self, PageRevisionChanged};
 use crate::super_resolution::Settings;
+use crate::translate::pipeline::{BATCH_PROTECTION, refresh_confirmed_translation, translation_evidence};
 use crate::translate::protocol;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -320,43 +321,6 @@ fn same_dialogue(old: Option<&Value>, new: Option<&Value>, mapping: &HashMap<&st
         }
         _ => false,
     }
-}
-
-// This digest is embedded only for a translated one-to-one match whose old
-// review was actually acknowledged. Explicit retries and edits can replace
-// it. A subsequent automatic batch checks the evidence in its current block.
-fn translation_evidence(block: &Value) -> String {
-    digest(
-        &json!([
-            block["id"],
-            block["source"],
-            block["translation"],
-            block["box"],
-            block["source_boxes"],
-            block["ocr_review"]["code"],
-            block["ocr_change"],
-            block["vision_source"],
-            block["source_translation_pending"],
-            block["retranslation_error"],
-            block["error"],
-            block["quality_warnings"],
-            block["dialogue_translation"],
-            block["dialogue_member_ids"]
-        ]),
-        false,
-    )
-}
-
-const BATCH_PROTECTION: &str = "_koma_batch_confirmation";
-
-pub(crate) fn refresh_confirmed_translation(block: &Value) -> bool {
-    block["translation"]
-        .as_str()
-        .is_some_and(|s| !s.trim().is_empty())
-        && block[BATCH_PROTECTION]
-            .as_str()
-            .or_else(|| block["ocr_refresh_confirmation"]["translation_evidence"].as_str())
-            .is_some_and(|saved| saved == translation_evidence(block))
 }
 
 /// A direct chapter acknowledgment lives in the sidecar. Resolve it for the

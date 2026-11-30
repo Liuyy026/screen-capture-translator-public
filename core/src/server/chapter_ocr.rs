@@ -1,7 +1,8 @@
 //! Snapshot chapter revisions before starting inference. Each unique cached
 //! page commits independently and keeps the single-page undo contract.
 use super::{Job, required};
-use crate::runtime::{PageRevisionChanged, PageVersion, Runtime};
+use crate::runtime::{PageVersion, Runtime};
+use crate::store::persistence::PageRevisionChanged;
 use crate::super_resolution::Settings;
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};

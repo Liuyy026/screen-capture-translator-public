@@ -291,7 +291,7 @@ async fn main() -> Result<()> {
                 block_id: block_id.as_deref(),
                 image: image.as_deref(),
             };
-            let mut observer = crate::store::persistence::FileObserver {
+            let mut observer = crate::translate::pipeline::FileObserver {
                 destination: &destination,
                 status: status.as_deref(),
                 metrics: metrics.as_deref(),

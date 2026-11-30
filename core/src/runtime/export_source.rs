@@ -1,7 +1,7 @@
 //! Read-only resolution is shared by page seeding, export previews and revision-bound export.
-use super::{PageRevisionChanged, PageVersion, Runtime, cache_source_digest, ocr_review_current,
+use super::{PageVersion, Runtime, cache_source_digest, ocr_review_current,
     read_page_image, review_ocr, upgrade_original_selections, page_source::{self, Original}};
-use crate::store::persistence;
+use crate::store::persistence::{self, PageRevisionChanged};
 use crate::page::mask::preserved_bubbles;
 use crate::page::layout::structure;
 use crate::super_resolution::Settings;

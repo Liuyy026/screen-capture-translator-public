@@ -495,8 +495,8 @@ fn valid_block(b: &Value) -> bool {
     !truth(&b["source_translation_pending"]) && !translation.is_empty()
         && (truth(&b["edited"])
             || (!truth(&b["error"]) && (translation != trim(&string_or_empty(&b["source"]))
-                || crate::translate::protocol::accepted_vision_echo(b)
-                || crate::translate::protocol::saved_glossary_echo(b, &b["translation"]))))
+                || crate::page::block::accepted_vision_echo(b)
+                || crate::page::block::saved_glossary_echo(b, &b["translation"]))))
 }
 
 pub fn sync(page: &mut Value) -> Result<()> {

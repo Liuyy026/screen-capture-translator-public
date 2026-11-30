@@ -27,7 +27,7 @@ impl Store{
         for code in [include_bytes!("../page/inpaint/reading.rs").as_slice(),include_bytes!("../page/mask/ink.rs").as_slice(),include_bytes!("../page/mask/ink/manual.rs").as_slice(),include_bytes!("../page/mask/geometry.rs").as_slice(),
             include_bytes!("../page/inpaint/background.rs").as_slice(),include_bytes!("../page/inpaint/texture.rs").as_slice(),include_bytes!("../image/raster.rs").as_slice(),
             include_bytes!("../page/mask/preserved_bubbles.rs").as_slice(),
-            include_bytes!("../page/mask/ocr_review.rs").as_slice(),include_bytes!("../translate/protocol.rs").as_slice(),
+            include_bytes!("../page/mask/ocr_review.rs").as_slice(),include_bytes!("../translate/protocol.rs").as_slice(),include_bytes!("../page/block.rs").as_slice(),
             include_bytes!("../image/codec.rs").as_slice(),include_bytes!("display_cache.rs").as_slice(),include_bytes!("../compat.rs").as_slice(),
             include_bytes!("../models/images.rs").as_slice(),include_bytes!("../../python/model_worker.py").as_slice(),
             include_bytes!("../../python/lama_inference.py").as_slice()]{digest.update(code);}

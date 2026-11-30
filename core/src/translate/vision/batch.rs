@@ -1,5 +1,6 @@
 //! Validate the model's reply before applying any of its translations.
 use crate::compat::text;
+use crate::page::block;
 use crate::translate::glossary::Entry;
 use crate::translate::client::TranslationService;
 use crate::translate::pipeline::{BlockReplacements, accept_block, invalidate_dialogues, record_failure};
@@ -82,12 +83,12 @@ impl BatchReply {
             let mut block = original.clone();
             accept_block(&mut block, translated_text, config, config_changed, glossary);
             block["vision_source"] = json!(self.source_suggestion(&id, &block["source"]));
-            if protocol::same_as_source(&block["source"], translated_text)
-                && !protocol::saved_glossary_echo(&block, translated_text) {
+            if block::same_as_source(&block["source"], translated_text)
+                && !block::saved_glossary_echo(&block, translated_text) {
                 block["quality_warnings"]
                     .as_array_mut()
                     .unwrap()
-                    .push(json!(protocol::SHARED_HANZI_WARNING));
+                    .push(json!(block::SHARED_HANZI_WARNING));
             }
             replacements.accept(page, index, block, &mut committed_ids);
         }

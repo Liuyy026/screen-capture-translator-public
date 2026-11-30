@@ -77,6 +77,7 @@ def main():
                                 ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '*.swift'))
                 run_python_suite(name, cwd=baseline)
         if args.native:
+            run(sys.executable, '-B', ROOT/'tools/core/check_layers.py')
             for name in ('structure', 'reader_behavior', 'translation_protocol',
                          'translate_pipeline', 'vision_pipeline', 'runtime', 'sr_cancellation'):
                 command = [sys.executable, '-B', ROOT/f'tools/core/verify_{name}.py',

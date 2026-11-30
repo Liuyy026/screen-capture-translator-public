@@ -8,6 +8,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Debug)]
+pub struct PageRevisionChanged;
+
+impl std::fmt::Display for PageRevisionChanged {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("页面已更新，请重新载入后再试。")
+    }
+}
+
+impl std::error::Error for PageRevisionChanged {}
+
 pub fn atomic_json(path: &Path, value: &Value) -> Result<()> {
     atomic_bytes(path,&serde_json::to_vec_pretty(value)?)
 }
@@ -20,7 +31,7 @@ pub fn atomic_bytes(path:&Path,bytes:&[u8])->Result<()>{
 pub fn create_page_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     write_temp(path, bytes)?.persist_noclobber(path).map_err(|error| {
         if error.error.kind() == std::io::ErrorKind::AlreadyExists {
-            anyhow::Error::from(crate::runtime::PageRevisionChanged)
+            anyhow::Error::from(PageRevisionChanged)
         } else { error.into() }
     })?;
     Ok(())
@@ -107,29 +118,6 @@ pub fn append_metric(path: &Path, event: &Value) -> Result<()> {
     line.push(b'\n');
     file.write_all(&line)?;
     Ok(())
-}
-
-pub struct FileObserver<'a> {
-    pub destination: &'a Path,
-    pub status: Option<&'a Path>,
-    pub metrics: Option<&'a Path>,
-}
-impl crate::translate::pipeline::Observer for FileObserver<'_> {
-    fn progress(&mut self, message: &str) -> Result<()> {
-        if let Some(path) = self.status {
-            atomic_json(path, &serde_json::json!({"message":message}))?;
-        }
-        Ok(())
-    }
-    fn save(&mut self, page: &Value) -> Result<()> {
-        atomic_json(self.destination, page)
-    }
-    fn metrics(&mut self, event: &Value) -> Result<()> {
-        if let Some(path) = self.metrics {
-            append_metric(path, event)?;
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]

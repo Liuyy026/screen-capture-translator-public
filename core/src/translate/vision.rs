@@ -409,7 +409,7 @@ mod tests {
 
     #[tokio::test]
     async fn accepted_shared_word_is_complete_on_offline_resume() -> Result<()> {
-        let warning = protocol::SHARED_HANZI_WARNING;
+        let warning = crate::page::block::SHARED_HANZI_WARNING;
         let mut page = json!({"width":100,"height":100,"model":"offline","blocks":[
             {"id":"1","source":"当然","translation":"当然","quality_warnings":[warning],
              "error":protocol::ECHO_ERROR,"box":[10,10,40,40]}]});

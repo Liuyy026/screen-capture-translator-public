@@ -1,10 +1,10 @@
 //! Explicit refresh and undo for one canonical page in one translation mode.
 use super::{
-    PageRevisionChanged, PageVersion, Runtime, export_source, migrate_preserved_ids, proofreading,
+    PageVersion, Runtime, export_source, migrate_preserved_ids, proofreading,
     read_page_image,
 };
 use crate::store::cache_policy::{hex_key, plain_dir};
-use crate::store::persistence;
+use crate::store::persistence::{self, PageRevisionChanged};
 use crate::super_resolution::Settings;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -753,7 +753,7 @@ for line in sys.stdin:
                 retry: false,
                 reuse_ocr: false,
             };
-            let mut writer = persistence::FileObserver {
+            let mut writer = crate::translate::pipeline::FileObserver {
                 destination: &cache,
                 status: None,
                 metrics: None,

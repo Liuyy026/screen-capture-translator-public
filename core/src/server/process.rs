@@ -119,7 +119,7 @@ impl Queue<'_> {
             Ok(result) => json!({"image":image,"ok":true,"result":result}),
             Err(error) => {
                 let mut page = json!({"image":image,"ok":false,"error":self.error_message(&error)});
-                if error.is::<crate::runtime::PageRevisionChanged>() {
+                if error.is::<crate::store::persistence::PageRevisionChanged>() {
                     page["code"] = json!("page_revision_changed");
                 }
                 page

@@ -215,7 +215,7 @@ async fn run(runtime:Arc<Runtime>,mut job:Job,output:mpsc::Sender<Value>,registr
                 let mut message=error.to_string();
                 if let Some(key)=job.request["key"].as_str().filter(|k|!k.is_empty()){message=message.replace(key,"[已隐藏]");}
                 let mut reply=json!({"id":job.id,"event":"error","error":message});
-                if error.is::<crate::runtime::PageRevisionChanged>() {reply["code"]=json!("page_revision_changed");}
+                if error.is::<crate::store::persistence::PageRevisionChanged>() {reply["code"]=json!("page_revision_changed");}
                 reply
             },
             None=>cancelled(&job.id),
