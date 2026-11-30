@@ -12,8 +12,12 @@ struct ChapterTypography: Codable {
     // Legacy OCR can use an enlarged canvas. User-entered sizes always refer
     // to the original comic, independently of that canvas or the output PNG.
     static func originalSize(at image: URL) -> CGSize? {
-        guard let source = CGImageSourceCreateWithURL(image as CFURL, nil),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return nil }
+        guard let source = CGImageSourceCreateWithURL(image as CFURL, nil) else { return nil }
+        return originalSize(in: source)
+    }
+
+    static func originalSize(in source: CGImageSource) -> CGSize? {
+        guard let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return nil }
         let rotated = (5...8).contains(properties[kCGImagePropertyOrientation] as? Int ?? 1)
         guard let width = properties[kCGImagePropertyPixelWidth] as? Int, width > 0,
               let height = properties[kCGImagePropertyPixelHeight] as? Int, height > 0 else { return nil }

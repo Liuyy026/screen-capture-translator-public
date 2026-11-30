@@ -111,6 +111,18 @@ async fn execute(runtime:&Runtime,job:&Job,output:&mpsc::Sender<Value>,display_g
             let settings = serde_json::from_value(r.get("super_resolution").cloned().unwrap_or(json!({})))?;
             runtime.export_preflight(Path::new(required(r,"image")?), r["mode"].as_str().unwrap_or("text"), &settings)
         },
+        "chapter_layout_page" => {
+            let settings = serde_json::from_value(r.get("super_resolution").cloned().unwrap_or(json!({})))?;
+            let expected = r.get("expected_fingerprint").map(|value| value.as_str()
+                .filter(|s| crate::cache_policy::hex_key(s)).context("无效导出预检凭据")).transpose()?;
+            let allow_work = r.get("allow_model_work").map(|value| value.as_bool().context("无效排版检查选项"))
+                .transpose()?.unwrap_or(false);
+            // Serialize with the display worker only for user-initiated generation.
+            let _permit = if allow_work { Some(display_gate.acquire().await?) } else { None };
+            let _activity = if allow_work { Some(runtime.cache_policy.activity().await?) } else { None };
+            runtime.chapter_layout_page(Path::new(required(r, "image")?), required(r, "mode")?,
+                &settings, expected, allow_work).await
+        },
         "chapter_export_page"=>{
             let _permit=display_gate.acquire().await?;
             let _activity=runtime.cache_policy.activity().await?;
@@ -183,7 +195,8 @@ async fn run(runtime:Arc<Runtime>,mut job:Job,output:mpsc::Sender<Value>,registr
     if job.request["op"] == "ocr_crop_preview" || (job.request["op"] == "process" && job.request["operation"] != "enhance") {
         cleanup_ocr(&runtime).await;
     }
-    if !matches!(job.request["op"].as_str(), Some("export_preflight" | "glossary_list" | "glossary_scan_page" | "glossary_save" | "glossary_remove" | "glossary_apply")) {
+    let passive_layout = job.request["op"] == "chapter_layout_page" && job.request["allow_model_work"] != true;
+    if !passive_layout && !matches!(job.request["op"].as_str(), Some("export_preflight" | "glossary_list" | "glossary_scan_page" | "glossary_save" | "glossary_remove" | "glossary_apply")) {
         runtime.maintain_cache().await;
     }
     registry.lock().await.remove(&job.id);

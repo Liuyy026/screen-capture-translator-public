@@ -7,6 +7,15 @@ enum ExportSource: String, CaseIterable {
     var other: Self { self == .vision ? .text : .vision }
 }
 
+struct ExportReviewTarget {
+    let image: URL
+    let source: ExportSource
+    let enhancement: ChapterExport.Enhancement
+    let blockID: String?
+    let layout: Bool
+    var anchor: ExportBoxAnchor?
+}
+
 struct ExportPageCheck: Decodable, Equatable {
     enum Status: String, Decodable { case ready, missing, uncertain }
     enum Origin: String, Decodable { case existing, seed, legacy, derived, missing }
@@ -49,6 +58,14 @@ struct ExportPageCheck: Decodable, Equatable {
     let fingerprint: String
     let analysis: Analysis
     let note: String?
+    // The source fingerprint comes from the core. Text fitting uses the same
+    // macOS font metrics and independently verified layout as the PNG writer.
+    var layoutIssues: [ChapterLayoutIssue] = []
+    var layoutError: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case status, origin, other_available, fingerprint, analysis, note
+    }
 }
 
 enum ExportInspection: Equatable {
@@ -85,6 +102,8 @@ struct ExportReview {
             let analysis = check.analysis
             if !analysis.edits.isEmpty { labels.append("另一来源有手改 \(analysis.edits.count) 处") }
             labels += analysis.issues.labels
+            if !check.layoutIssues.isEmpty { labels.append("\(check.layoutIssues.count) 处排版未回填") }
+            if check.layoutError != nil { labels.append("排版未检查") }
             if analysis.models.count > 1 { labels.append("同页使用了多种模型") }
             if analysis.unknown_models > 0 { labels.append("\(analysis.unknown_models) 条模型未知") }
             return labels
@@ -101,6 +120,8 @@ struct ExportReview {
     let models: [String]
     let unknownModels: Int
     let fingerprints: [Int: String]
+    var layoutIssueCount: Int { pages.reduce(0) { $0 + ($1.inspection.check?.layoutIssues.count ?? 0) } }
+    var hasUncheckedLayout: Bool { pages.contains { $0.inspection.check?.layoutError != nil } }
 
     init(selection: ExportSelection, pages: [Page]) {
         self.selection = selection
@@ -117,7 +138,7 @@ struct ExportReview {
         // Keep source conflicts ahead of per-page model provenance in long chapters.
         func priority(_ page: Page) -> Int {
             guard let check = page.inspection.check, check.status == .ready else { return 0 }
-            if !check.analysis.edits.isEmpty || check.origin == .derived { return 0 }
+            if !check.layoutIssues.isEmpty || check.layoutError != nil || !check.analysis.edits.isEmpty || check.origin == .derived { return 0 }
             if !check.analysis.issues.labels.isEmpty || check.note?.isEmpty == false { return 1 }
             if check.analysis.unknown_models > 0 || (models.count > 1 && !check.analysis.models.isEmpty) { return 2 }
             return 3
@@ -150,8 +171,23 @@ struct ExportReview {
     private var generation = UUID()
     private var cache: [ExportSource: [Int: ExportInspection]] = [:]
     private let load: LoadPage
+    private let layoutLoad: LoadPage?
+    private var requestedLayout: [ExportSource: IndexSet] = [:]
 
-    init(load: @escaping LoadPage) { self.load = load }
+    init(layoutLoad: LoadPage? = nil, load: @escaping LoadPage) {
+        self.layoutLoad = layoutLoad
+        self.load = load
+    }
+
+    func inspectLayout(_ selection: ExportSelection) {
+        guard !checking, let review, review.selection == selection, layoutLoad != nil else { return }
+        let unchecked = IndexSet(review.pages.filter { $0.inspection.check?.layoutError != nil }.map(\.id))
+        requestedLayout[selection.source, default: []].formUnion(unchecked)
+        stop()
+        self.review = nil
+        notice = nil
+        scan(selection, fresh: unchecked, previous: nil)
+    }
 
     func stop() {
         generation = UUID()
@@ -199,7 +235,8 @@ struct ExportReview {
                     inspection = saved
                 } else {
                     do {
-                        let check = try await load(number, selection.source)
+                        let loader = requestedLayout[selection.source]?.contains(number) == true ? layoutLoad ?? load : load
+                        let check = try await loader(number, selection.source)
                         guard !check.fingerprint.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
                         inspection = .checked(check)
                     } catch { inspection = .failed(error.localizedDescription) }

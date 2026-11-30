@@ -36,6 +36,9 @@ enum ChapterExport {
         let blockID: String
         let boxNumber: Int
         let reason: String
+        var isLayout = false
+        var anchor: ExportBoxAnchor?
+        private enum CodingKeys: String, CodingKey { case blockID, boxNumber, reason, isLayout }
 
         var id: String { blockID }
     }
@@ -166,18 +169,9 @@ enum ChapterExport {
         // When exporting the original, typography also uses the verified, EXIF-oriented pixels.
         let scale = expectedOriginalDigest == nil ? sourcePixelScale : Double(page.width) / Double(base.width)
         let yScale = expectedOriginalDigest == nil ? sourceYScale : Double(page.height) / Double(base.height)
-        var layoutFailures: [String: ReadingLayout.Failure] = [:]
-        let presentations = ReadingLayout.presentations(page: page, regions: input.reply.regions,
-                                                       styles: styles, sourcePixelScale: scale, sourceYScale: yScale) { region, failure in
-            for id in region.block_ids where layoutFailures[id] == nil { layoutFailures[id] = failure }
-        }
-        let shown = Set(presentations.flatMap(\.region.block_ids))
-        let omissions = page.blocks.enumerated().compactMap { index, block -> Omission? in
-            guard !block.keepsOriginal, !shown.contains(block.id),
-                  let reason = omissionReason(block, preserved: input.reply.preserved?[block.id] != nil,
-                                              layoutFailure: layoutFailures[block.id]) else { return nil }
-            return Omission(blockID: block.id, boxNumber: index + 1, reason: reason)
-        }
+        let plan = try layoutPlan(input, styles: styles, sourcePixelScale: scale, sourceYScale: yScale)
+        let presentations = plan.presentations
+        let omissions = plan.omissions
         let size = CGSize(width: base.width, height: base.height)
         let layer = presentations.isEmpty ? nil : try renderOverlay(size: size, page: page, presentations: presentations)
         let protected = omissions.compactMap { outputRectangle(page.blocks[$0.boxNumber - 1].box, page: page, size: size) }
@@ -192,20 +186,113 @@ enum ChapterExport {
         return omissions
     }
 
-    private static func omissionReason(_ block: TextBlock, preserved: Bool, layoutFailure: ReadingLayout.Failure?) -> String? {
+    // Planning is shared with the review screen. It does not decode the output canvas or render an image.
+    private struct LayoutPlan {
+        let presentations: [ReadingPresentation]
+        let omissions: [Omission]
+        let issues: [ChapterLayoutIssue]
+    }
+
+    private struct FailedRegion {
+        let index: Int
+        let members: [String]
+        let failure: ReadingLayout.Failure
+    }
+
+    private enum OmissionCause {
+        case content(String), unsafeInk, layout(ReadingLayout.Failure)
+
+        var explanation: String {
+            switch self {
+            case .content(let detail): return detail
+            case .unsafeInk: return "这处文字无法安全地从底图分离，请核对识别框。"
+            case .layout(let failure): return failure.exportExplanation
+            }
+        }
+
+        var isLayout: Bool {
+            if case .content = self { return false }
+            return true
+        }
+
+        var canAdjustTypography: Bool {
+            switch self {
+            case .layout(.overflow), .layout(.invalidStyle): return true
+            default: return false
+            }
+        }
+    }
+
+    static func layoutIssues(_ input: Page, styles: [String: ReadingTextStyle] = [:],
+                             sourcePixelScale: Double = 1, sourceYScale: Double? = nil) throws -> [ChapterLayoutIssue] {
+        try layoutPlan(input, styles: styles, sourcePixelScale: sourcePixelScale, sourceYScale: sourceYScale).issues
+    }
+
+    private static func layoutPlan(_ input: Page, styles: [String: ReadingTextStyle],
+                                   sourcePixelScale: Double, sourceYScale: Double?) throws -> LayoutPlan {
+        let page = input.page
+        guard input.reply.version == 3, page.width > 0, page.height > 0,
+              sourcePixelScale.isFinite, sourcePixelScale > 0,
+              sourceYScale.map({ $0.isFinite && $0 > 0 }) ?? true,
+              Set(page.blocks.map(\.id)).count == page.blocks.count else { throw CocoaError(.fileReadCorruptFile) }
+        try Task.checkCancellation()
+        var failures: [String: FailedRegion] = [:]
+        var index = 0
+        let presentations = ReadingLayout.presentations(page: page, regions: input.reply.regions,
+            styles: styles, sourcePixelScale: sourcePixelScale, sourceYScale: sourceYScale) { region, failure in
+            let group = FailedRegion(index: index, members: region.block_ids, failure: failure)
+            for id in region.block_ids where failures[id] == nil { failures[id] = group }
+            index += 1
+        }
+        let shown = Set(presentations.flatMap(\.region.block_ids))
+        var omissions: [Omission] = []
+        var causes: [String: OmissionCause] = [:]
+        for (index, block) in page.blocks.enumerated() where !shown.contains(block.id) && !block.keepsOriginal {
+            guard let cause = omissionCause(block, preserved: input.reply.preserved?[block.id] != nil,
+                                            layoutFailure: failures[block.id]?.failure) else { continue }
+            omissions.append(Omission(blockID: block.id, boxNumber: index + 1, reason: cause.explanation,
+                                      isLayout: cause.isLayout, anchor: ExportBoxAnchor(block)))
+            if cause.isLayout { causes[block.id] = cause }
+        }
+        let blocks = Dictionary(uniqueKeysWithValues: page.blocks.map { ($0.id, $0) })
+        var seen = Set<String>()
+        var issues: [ChapterLayoutIssue] = []
+        for block in page.blocks {
+            guard let cause = causes[block.id], !seen.contains(block.id) else { continue }
+            var members = [block.id]
+            if case .layout = cause, let group = failures[block.id] {
+                // Exclude members that rendered in an alternate region, are kept original,
+                // or have a separate translation/ink issue. A failed region is one review item.
+                var unique = Set<String>()
+                members = group.members.filter { id in
+                    guard case .layout? = causes[id], failures[id]?.index == group.index else { return false }
+                    return unique.insert(id).inserted
+                }
+            }
+            guard let first = members.first, let primary = blocks[first] else { continue }
+            seen.formUnion(members)
+            issues.append(ChapterLayoutIssue(blockID: first, memberIDs: members, source: primary.source,
+                translation: primary.translation, reason: cause.explanation, canAdjustTypography: cause.canAdjustTypography,
+                anchors: members.compactMap { blocks[$0].map(ExportBoxAnchor.init) }))
+        }
+        try Task.checkCancellation()
+        return LayoutPlan(presentations: presentations, omissions: omissions, issues: issues)
+    }
+
+    private static func omissionCause(_ block: TextBlock, preserved: Bool, layoutFailure: ReadingLayout.Failure?) -> OmissionCause? {
         if block.source_translation_pending == true {
-            return "日文已补充，请核对已有译文或重新翻译。"
+            return .content("日文已补充，请核对已有译文或重新翻译。")
         }
-        if block.ocr_confirmed == true && preserved {
-            return "这处文字无法安全地从底图分离，请核对识别框。"
+        guard !block.needsOCRReview, block.overlay != "skip", block.text_kind != "noise" else { return nil }
+        if preserved {
+            return block.ocr_confirmed == true && block.needsReadingOverlay ? .unsafeInk : nil
         }
-        guard !block.needsOCRReview, block.overlay != "skip", block.text_kind != "noise", !preserved else { return nil }
-        if !block.error.isEmpty { return "这处翻译未成功，请重新翻译或手动填写译文。" }
+        if !block.error.isEmpty { return .content("这处翻译未成功，请重新翻译或手动填写译文。") }
         if block.translation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "这处缺少译文，请补充后再导出。"
+            return .content("这处缺少译文，请补充后再导出。")
         }
         guard block.needsReadingOverlay else { return nil }
-        return (layoutFailure ?? .noRegion).exportExplanation
+        return .layout(layoutFailure ?? .noRegion)
     }
 
     private static func outputRectangle(_ box: [Double], page: PageResult, size: CGSize) -> CGRect? {

@@ -47,13 +47,13 @@ private struct NativeLoadedPage: Decodable {
     @Published var error: String?
     @Published var cropSession: ReaderCropSession?
     private enum BlockSelection {
-        case awaitingPage, cleared, block(String), glossary(String, String, [GlossaryAnchor])
+        case awaitingPage, cleared, block(String), requested(String), glossary(String, String, [GlossaryAnchor])
     }
     @Published private var blockSelection: BlockSelection = .awaitingPage
     var selectedBlock: String? {
         get {
             switch blockSelection {
-            case .block(let id), .glossary(let id, _, _): return id
+            case .block(let id), .requested(let id), .glossary(let id, _, _): return id
             default: return nil
             }
         }
@@ -75,6 +75,12 @@ private struct NativeLoadedPage: Decodable {
             } else {
                 blockSelection = .cleared
                 error = "译名核对时的原图、原文或文字框位置已改变，请重新检查。"
+            }
+        case .requested(let id):
+            if page.blocks.contains(where: { $0.id == id }) { blockSelection = .block(id) }
+            else {
+                blockSelection = .cleared
+                error = "本次导出的文字框已变化，请重新检查排版。"
             }
         case .block(let id) where page.blocks.contains(where: { $0.id == id }): return
         default: blockSelection = page.blocks.first.map { .block($0.id) } ?? .awaitingPage
@@ -142,6 +148,28 @@ private struct NativeLoadedPage: Decodable {
     @Published private(set) var exportingChapter = false
     @Published private(set) var lastChapterExport: URL?
     @Published private(set) var lastChapterExportOmissions: [Int: [ChapterExport.Omission]] = [:]
+    private var lastExportContext: (files: [URL], source: ExportSource, enhancement: ChapterExport.Enhancement)?
+    private var pendingExportReview: (target: ExportReviewTarget, open: () -> Void)?
+    var canReviewLastExport: Bool { lastExportContext?.files == files && !busy && !openingFolder && cropSession == nil }
+
+    func lastExportTarget(page: Int, omission: ChapterExport.Omission) -> ExportReviewTarget? {
+        guard let context = lastExportContext, context.files == files, files.indices.contains(page - 1) else { return nil }
+        return ExportReviewTarget(image: files[page - 1], source: context.source, enhancement: context.enhancement,
+                                  blockID: omission.blockID, layout: omission.isLayout, anchor: omission.anchor)
+    }
+
+    func showExportTarget(_ target: ExportReviewTarget, whenLoaded: @escaping () -> Void) {
+        guard !shuttingDown, !busy, !openingFolder, cropSession == nil, files.contains(target.image) else { return }
+        // Reading an existing translation does not require its original model connection.
+        processingMode = target.source.rawValue
+        srEngine = target.enhancement.engine
+        srTarget = target.enhancement.target
+        srAxis = target.enhancement.axis
+        srPreset = target.enhancement.preset
+        select(target.image)
+        if let id = target.blockID { blockSelection = .requested(id) }
+        pendingExportReview = (target, whenLoaded)
+    }
     private var task: Task<Void, Never>?
     private var cropPreviews: [UUID: Task<Void, Never>] = [:]
     private var pageTask: Task<Void, Never>?
@@ -540,6 +568,7 @@ private struct NativeLoadedPage: Decodable {
 
     func reloadPage(updateMessage: Bool = false, useOriginalImage: Bool = false, retryChangedRevision: Bool = true) {
         guard cropSession == nil else { return }
+        pendingExportReview = nil
         pageTask?.cancel()
         pageRequest = UUID()
         resetReadingRegions()
@@ -566,6 +595,14 @@ private struct NativeLoadedPage: Decodable {
                 enhancementWarning = result.enhancement_warning.map { "超分失败，当前显示原图。\($0)" }
                 cacheURL = URL(fileURLWithPath: result.cache); pageRevision = result.revision
                 page = result.page
+                if let pending = pendingExportReview {
+                    pendingExportReview = nil
+                    if let anchor = pending.target.anchor,
+                       page?.blocks.first(where: { $0.id == anchor.id }).map(ExportBoxAnchor.init) != anchor {
+                        clearBlockSelection()
+                        error = "原图中的文字框或原文已经变化，请重新检查后选择对应气泡。"
+                    } else if page != nil { pending.open() }
+                }
                 if page != nil {
                     prepareReadingRegions(cache: cacheURL!, useOriginalImage: useOriginalImage, retryChangedRevision: retryChangedRevision)
                 }
@@ -578,6 +615,7 @@ private struct NativeLoadedPage: Decodable {
                 }
             } catch {
                 guard !Task.isCancelled, request == pageRequest else { return }
+                pendingExportReview = nil
                 page = nil; cacheURL = nil; pageRevision = nil; layoutImage = nil
                 let detail = "无法读取本页：\(error.localizedDescription)"
                 pageLoadError = detail
@@ -1066,13 +1104,30 @@ private struct NativeLoadedPage: Decodable {
     }
 
     func checkChapterExportPage(_ image: URL, source: ExportSource,
-                                enhancement: ChapterExport.Enhancement) async throws -> ExportPageCheck {
+                                enhancement: ChapterExport.Enhancement, allowModelWork: Bool = false) async throws -> ExportPageCheck {
         guard let data = try await nativeCore.requestIfRunning("export_preflight", values: [
             "image": image.path, "mode": source.rawValue, "super_resolution": enhancement.settings
         ]) else {
             throw NativeCoreService.Failure(message: "页面服务尚未运行。请返回阅读器重新载入一页后再检查，或在这里仍尝试导出。")
         }
-        return try JSONDecoder().decode(ExportPageCheck.self, from: data)
+        var check = try JSONDecoder().decode(ExportPageCheck.self, from: data)
+        if check.status == .ready {
+            do {
+                check.layoutIssues = try await chapterLayoutPage(image, mode: source.rawValue,
+                    enhancement: enhancement, expectedFingerprint: check.fingerprint, allowModelWork: allowModelWork)
+            } catch {
+                try Task.checkCancellation()
+                check.layoutError = error.localizedDescription
+            }
+        }
+        return check
+    }
+
+    func chapterLayoutPage(_ image: URL, mode: String, enhancement: ChapterExport.Enhancement? = nil,
+                           expectedFingerprint: String? = nil, allowModelWork: Bool = true) async throws -> [ChapterLayoutIssue] {
+        try await ChapterLayoutReview.inspect(image, mode: mode, enhancement: enhancement ?? chapterExportEnhancement,
+                                              typography: typography, service: nativeCore, expectedFingerprint: expectedFingerprint,
+                                              allowModelWork: allowModelWork)
     }
 
     func exportChapter(_ options: ChapterExport.Options, reviewed: ExportReview? = nil,
@@ -1113,6 +1168,7 @@ private struct NativeLoadedPage: Decodable {
 
         busy = true; exportingChapter = true; error = nil; lastChapterExport = nil
         lastChapterExportOmissions = [:]
+        lastExportContext = nil
         queueTotal = pages.count; queueDone = 0
         message = "正在准备导出 \(pages.count) 页漫画…"
         task = Task {
@@ -1165,6 +1221,7 @@ private struct NativeLoadedPage: Decodable {
                 let output = try ChapterExport.finish(staging, in: directory, folderName: exportFolderName)
                 lastChapterExport = output
                 lastChapterExportOmissions = omissions
+                lastExportContext = (files, reviewed?.selection.source ?? ExportSource(rawValue: mode) ?? .text, enhancement)
                 if isCustomDirectory { ChapterExport.rememberDirectory(directory, defaults: defaults) }
                 message = "已导出 \(pages.count) 张 PNG"
                 let omissionCounts = omissions.mapValues(\.count)

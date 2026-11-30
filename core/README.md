@@ -64,6 +64,8 @@ core/target/release/koma-core display --image /path/to/page.webp --cache /path/t
 
 导出窗口逐页发送 `export_preflight`，参数为原图 `image`、所选 `mode` 和本次 `super_resolution` 设置。只读预检返回 `ready`、`missing` 或 `uncertain`，以及来源、手改对照、待核对框数和 `fingerprint`。指纹涵盖原图、设置和两种方式的缓存版本。`chapter_export_page` 接受可选的 `expected_fingerprint`，发现来源变化会返回 `page_revision_changed`。同一导出任务使用同一 `export_id`，结束时调用 `release_export`。
 
+`chapter_layout_page` 使用相同的来源、设置和可选指纹，返回原图坐标下的页面与回填区域。macOS 用 PNG 导出的排版逻辑判定哪些文字框能放下。自动预检传 `allow_model_work: false`，缺少有效的区域缓存时报告该页尚未核实。用户主动检查时可以传 `true` 生成可复用的区域，无需生成导出图像。
+
 `unload_model` 按 `provider`、`base_url`、`model` 指定目标。切换模型时只释放本次会话实际请求过推理的模型；手动按钮传入 `explicit: true`，也可释放此前已加载的指定模型。`shutdown` 和标准输入关闭都会清理本次会话使用的翻译模型；`shutdown` 在清理结束后回执，未能确认卸载时返回 `unload_error`。
 
 Rust 串行调度跨页处理任务；显示请求单独限流，共用延迟启动的模型进程。取消后销毁并等待受中断的模型进程退出，下一次推理使用新进程和临时目录；标准输入关闭会取消任务并清理子进程。非终态进度事件在客户端过慢时可合并丢弃，终态和每页完成事件可靠发送。调用方必须持续读取输出。

@@ -7,6 +7,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::HashMap, fs, io::ErrorKind, path::{Path, PathBuf}, sync::Mutex};
 
+#[path = "runtime_layout_review.rs"]
+mod layout_review;
+
 // Pages with equal source bytes can share one canonical record even when the
 // filenames differ. Only this export's own verified materialization may advance
 // its confirmed revision. Other jobs and later edits cannot use that transition.
@@ -101,11 +104,15 @@ impl Sources {
         Ok(Some(json!({"cache": self.cache, "page": page, "revision": record.identity[2]})))
     }
 
+    fn selected_source_unresolved(&self) -> bool {
+        self.unresolved[0].is_some() || (self.unresolved[1].is_some() && self.vision
+            && self.selected.as_ref().is_none_or(|record| record.origin == "derived"))
+    }
+
     fn report(self) -> Result<Value> {
         let selected = self.selected.as_ref();
         let other = self.other.as_ref();
-        let unknown_source = self.unresolved[0].is_some() || (self.unresolved[1].is_some()
-            && (selected.is_some_and(|r| r.origin == "derived") || (selected.is_none() && self.vision)));
+        let unknown_source = self.selected_source_unresolved();
         let mut status = "ready";
         let mut note = None;
         let mut analysis = crate::export_preflight::analyze(&Value::Null, None);
@@ -218,9 +225,12 @@ impl Runtime {
     }
 
     fn export_sources(&self, image: &Path, mode: &str, settings: &Settings, effective: Option<&Path>) -> Result<Sources> {
-        let original = fs::read(image)?;
-        let cache = self.cache_directory(mode)?.join(format!("{}.json", sha(&original)));
-        let image = Original::Bytes(&original);
+        self.export_sources_from_bytes(&fs::read(image)?, mode, settings, effective)
+    }
+
+    fn export_sources_from_bytes(&self, original: &[u8], mode: &str, settings: &Settings, effective: Option<&Path>) -> Result<Sources> {
+        let cache = self.cache_directory(mode)?.join(format!("{}.json", sha(original)));
+        let image = Original::Bytes(original);
         let other_mode = if mode == "vision" { "text" } else { "vision" };
         let (native, unverified, _) = self.native_record(image, effective, Some(settings), mode, &cache)?;
         let (other, other_unverified, _) = self.native_record(image, effective, Some(settings), other_mode, &self.other_cache(&cache, mode)?)?;

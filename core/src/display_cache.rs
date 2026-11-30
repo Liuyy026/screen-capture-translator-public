@@ -31,13 +31,18 @@ impl Store{
     }
     fn page_path(&self,key:&str)->PathBuf{self.root.join("pages").join(format!("{key}.json"))}
     pub fn load(&self,key:&str)->Option<Value>{
+        let reply = self.peek(key)?;
+        let _=crate::cache_policy::touch(&self.page_path(key));
+        Some(reply)
+    }
+    /// Passive inspection must not extend this entry's cache retention.
+    pub fn peek(&self,key:&str)->Option<Value>{
         let wrapper:Value=serde_json::from_slice(&std::fs::read(self.page_path(key)).ok()?).ok()?;
         if wrapper["cache_version"]!=1||wrapper["key"]!=key{return None;}
         let reply=wrapper.get("payload")?;
         if reply["version"]!=3||!reply["regions"].is_array()||!reply["preserved"].is_object(){return None;}
         let hash=format!("{:x}",Sha256::digest(serde_json::to_vec(reply).ok()?));
         if wrapper["payload_sha256"]!=hash{return None;}
-        let _=crate::cache_policy::touch(&self.page_path(key));
         Some(reply.clone())
     }
     pub fn save(&self,key:&str,reply:&Value)->Result<()>{

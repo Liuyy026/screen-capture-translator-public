@@ -12,6 +12,7 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
     @ViewState private var inspectorDrag: InspectorDrag?
     @ViewState private var showsChapterTypography = false
     @ViewState private var showsWorkGlossary = false
+    @ViewState private var pendingExportTarget: ExportReviewTarget?
     @ViewState private var cropZoom: ReaderCropZoom?
 
     private struct InspectorDrag {
@@ -39,7 +40,7 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
             GeometryReader { geometry in
                 readerSplit(windowWidth: geometry.size.width)
             }
-            ReaderStatusView(reader: reader, showDialogue: selectBlock)
+            ReaderStatusView(reader: reader, showDialogue: selectBlock, openExportTarget: openExportTarget)
         }
         .foregroundStyle(ReaderPalette.text).background(ReaderPalette.bar).tint(ReaderPalette.accent)
         .navigationTitle(reader.folderName)
@@ -47,7 +48,13 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
         .toolbar { readerToolbar }
         .frame(minWidth: 840, minHeight: 660)
         .sheet(isPresented: $reader.showConnectionSettings) { TranslationSettingsView(reader: reader).tint(ReaderPalette.accent) }
-        .sheet(isPresented: $workspace.showsExportOptions) { ReaderExportOptionsView(reader: reader) }
+        .sheet(isPresented: $workspace.showsExportOptions, onDismiss: {
+            guard let target = pendingExportTarget else { return }
+            pendingExportTarget = nil
+            openExportTarget(target)
+        }) {
+            ReaderExportOptionsView(reader: reader) { pendingExportTarget = $0 }
+        }
         .sheet(isPresented: $showsChapterTypography) { ReaderChapterTypographyEditor(reader: reader) }
         .sheet(isPresented: $showsWorkGlossary) {
             if let chapter = reader.glossaryChapter {
@@ -171,6 +178,12 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
                 .disabled(reader.selected == nil || working || reader.openingFolder || cropping)
                 .help("更多处理操作").accessibilityIdentifier("more-processing")
         }
+    }
+
+    private func openExportTarget(_ target: ExportReviewTarget) {
+        guard reader.files.contains(target.image), !reader.busy, !reader.openingFolder, !cropping else { return }
+        workspace.showsInspector = true
+        reader.showExportTarget(target) {}
     }
 
     @ToolbarContentBuilder private var translationToolbarItem: some ToolbarContent {
@@ -505,6 +518,7 @@ private struct ReaderCanvasView: View {
 private struct ReaderStatusView: View {
     @ObservedObject var reader: Reader
     let showDialogue: (String) -> Void
+    let openExportTarget: (ExportReviewTarget) -> Void
     @ViewState private var showsDiagnostics = false
     @ViewState private var showsExportOmissions = false
 
@@ -550,7 +564,12 @@ private struct ReaderStatusView: View {
                                 VStack(alignment: .leading, spacing: 8) {
                                     Text("导出未回填详情").font(.headline)
                                     Text(export.lastPathComponent).font(.caption).foregroundStyle(.secondary)
-                                    ExportOmissionsView(omissions: reader.lastChapterExportOmissions)
+                                    ExportOmissionsView(omissions: reader.lastChapterExportOmissions,
+                                        jump: reader.canReviewLastExport ? { number, omission in
+                                            guard let target = reader.lastExportTarget(page: number, omission: omission) else { return }
+                                            showsExportOmissions = false
+                                            openExportTarget(target)
+                                        } : nil)
                                 }.padding(16).frame(width: 410, height: 285)
                                 .background(ReaderPalette.bar).foregroundStyle(ReaderPalette.text)
                             }

@@ -10,6 +10,7 @@ private typealias ExportState<Value> = SwiftUI.State<Value>
     }
 
     @ObservedObject var reader: Reader
+    let reviewTarget: (ExportReviewTarget) -> Void
     @Environment(\.dismiss) private var dismiss
     @StateObject private var session: ExportPreflightSession
     @ExportState private var files: [URL]
@@ -23,8 +24,9 @@ private typealias ExportState<Value> = SwiftUI.State<Value>
     @ExportState private var exportError: String?
     @ExportState private var output: URL?
 
-    init(reader: Reader) {
+    init(reader: Reader, reviewTarget: @escaping (ExportReviewTarget) -> Void) {
         self.reader = reader
+        self.reviewTarget = reviewTarget
         let options = reader.defaultChapterExportOptions()
         let files = reader.files, enhancement = reader.chapterExportEnhancement
         let currentPage = (reader.selected.flatMap { files.firstIndex(of: $0) } ?? 0) + 1
@@ -34,7 +36,10 @@ private typealias ExportState<Value> = SwiftUI.State<Value>
         _pageInput = ExportState(initialValue: String(currentPage))
         _name = ExportState(initialValue: options.folderName)
         _directoryPath = ExportState(initialValue: options.directory.path)
-        _session = StateObject(wrappedValue: ExportPreflightSession { number, source in
+        _session = StateObject(wrappedValue: ExportPreflightSession(layoutLoad: { number, source in
+            try await reader.checkChapterExportPage(files[number - 1], source: source, enhancement: enhancement,
+                                                    allowModelWork: true)
+        }) { number, source in
             try await reader.checkChapterExportPage(files[number - 1], source: source, enhancement: enhancement)
         })
     }
@@ -117,7 +122,7 @@ private typealias ExportState<Value> = SwiftUI.State<Value>
                         ForEach(ExportSource.allCases, id: \.self) { Text($0.title).tag($0) }
                     }.labelsHidden().pickerStyle(.segmented).accessibilityIdentifier("export-source")
                     if source.rawValue != reader.processingMode {
-                        Text("来源切换仅对本次导出生效。").font(.caption).foregroundStyle(.secondary)
+                        Text("核对气泡时会打开本次所选译文。").font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -161,6 +166,17 @@ private typealias ExportState<Value> = SwiftUI.State<Value>
                 Text(note).foregroundStyle(.orange).accessibilityIdentifier("export-preflight-change")
             }
             if let report, report.selection == selection {
+                if report.layoutIssueCount > 0 {
+                    Text("发现 \(report.layoutIssueCount) 处无法回填，可在导出前调整。")
+                        .foregroundStyle(.orange).accessibilityIdentifier("export-layout-warning")
+                }
+                if report.hasUncheckedLayout, let selection {
+                    HStack {
+                        Text("部分页面的排版尚未核实。").foregroundStyle(.secondary)
+                        Button("检查排版") { session.inspectLayout(selection) }.buttonStyle(.link)
+                            .disabled(session.checking).accessibilityIdentifier("export-check-layout")
+                    }
+                }
                 if !report.missing.isEmpty {
                     Text("第\(ExportReview.pageNumbers(report.missing))页缺少\(source.title)结果。请切换来源或调整页码。")
                         .foregroundStyle(.orange)
@@ -185,7 +201,9 @@ private typealias ExportState<Value> = SwiftUI.State<Value>
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 8) {
                             ForEach(report.details) { page in
-                                ExportReviewRow(page: page, source: source, jump: { jump(to: page.id) })
+                                ExportReviewRow(page: page, source: source) { anchor in
+                                    jump(to: page.id, blockID: anchor?.id, layout: anchor != nil, anchor: anchor)
+                                }
                                 Divider()
                             }
                         }.padding(.trailing, 8)
@@ -200,8 +218,8 @@ private typealias ExportState<Value> = SwiftUI.State<Value>
     private var footer: some View {
         let report = session.review
         let ready = report != nil && report?.selection == selection && report?.missing.isEmpty == true
-        let label = report?.unverified.isEmpty == false || report?.uncertain.isEmpty == false ? "仍尝试导出" :
-            (report?.hasSourceWarnings == true ? "按\(source.title)继续导出" : "开始导出")
+        let label = report?.unverified.isEmpty == false || report?.uncertain.isEmpty == false || report?.hasUncheckedLayout == true ? "仍尝试导出" :
+            (report?.hasSourceWarnings == true || (report?.layoutIssueCount ?? 0) > 0 ? "按\(source.title)继续导出" : "开始导出")
         return HStack(spacing: 8) {
             if let selection {
                 Text("\(selection.pages.count) 页 · PNG").font(.caption).monospacedDigit().foregroundStyle(.secondary)
@@ -219,7 +237,7 @@ private typealias ExportState<Value> = SwiftUI.State<Value>
         Text(reader.message)
         if !reader.lastChapterExportOmissions.isEmpty {
             ExportOmissionsView(omissions: reader.lastChapterExportOmissions,
-                                jump: source.rawValue == reader.processingMode ? { jump(to: $0) } : nil)
+                                jump: { page, omission in jump(to: page, blockID: omission.blockID, layout: omission.isLayout, anchor: omission.anchor) })
                 .frame(maxHeight: 235)
         }
         Text(output.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
@@ -230,10 +248,11 @@ private typealias ExportState<Value> = SwiftUI.State<Value>
         }
     }
 
-    private func jump(to number: Int) {
+    private func jump(to number: Int, blockID: String?, layout: Bool, anchor: ExportBoxAnchor?) {
         guard reader.files == files, files.indices.contains(number - 1) else { return }
+        reviewTarget(.init(image: files[number - 1], source: source, enhancement: enhancement,
+                           blockID: blockID, layout: layout, anchor: anchor))
         close()
-        reader.select(files[number - 1])
     }
 
     private func close() {
@@ -278,7 +297,7 @@ private typealias ExportState<Value> = SwiftUI.State<Value>
 
 struct ExportOmissionsView: View {
     let omissions: [Int: [ChapterExport.Omission]]
-    var jump: ((Int) -> Void)? = nil
+    var jump: ((Int, ChapterExport.Omission) -> Void)? = nil
 
     var body: some View {
         ScrollView {
@@ -288,18 +307,23 @@ struct ExportOmissionsView: View {
                         HStack {
                             Text("第 \(page) 页").fontWeight(.semibold)
                             Spacer()
-                            if let jump {
-                                Button("去本页核对") { jump(page) }.buttonStyle(.link)
-                            }
                         }
                         ForEach(omissions[page] ?? []) { omission in
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 Text("文字框 \(omission.boxNumber)").fixedSize()
                                     .help("文字框编号 " + omission.blockID)
                                 Text(omission.reason).foregroundStyle(.secondary).textSelection(.enabled)
+                                if let jump {
+                                    Spacer(minLength: 4)
+                                    Button("核对气泡") { jump(page, omission) }.buttonStyle(.link)
+                                        .accessibilityLabel("核对第 \(page) 页文字框 \(omission.boxNumber)")
+                                        .accessibilityIdentifier("export-omission-\(page)-\(omission.blockID)")
+                                }
                             }
                         }
-                    }.accessibilityIdentifier("export-omissions-page-\(page)")
+                    }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("export-omissions-page-\(page)")
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 8)
         }.font(.callout).accessibilityIdentifier("export-omissions-list")
@@ -309,7 +333,7 @@ struct ExportOmissionsView: View {
 private struct ExportReviewRow: View {
     let page: ExportReview.Page
     let source: ExportSource
-    let jump: () -> Void
+    let jump: (ExportBoxAnchor?) -> Void
     @ExportState private var expanded = false
 
     var body: some View {
@@ -318,13 +342,27 @@ private struct ExportReviewRow: View {
                 Text("第 \(page.id) 页").fontWeight(.semibold)
                 Text(page.labels(source: source).joined(separator: " · ")).foregroundStyle(.secondary)
                 Spacer()
-                Button("去本页核对", action: jump).buttonStyle(.link)
-                    .accessibilityIdentifier("export-jump-\(page.id)")
+                if page.inspection.check?.layoutIssues.isEmpty != false {
+                    Button("去本页核对") { jump(nil) }.buttonStyle(.link)
+                        .accessibilityIdentifier("export-jump-\(page.id)")
+                }
             }
             switch page.inspection {
             case .failed(let reason):
                 Text(reason).textSelection(.enabled).foregroundStyle(.secondary)
             case .checked(let result):
+                if let layoutError = result.layoutError {
+                    Text(layoutError).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+                ForEach(result.layoutIssues, id: \.blockID) { issue in
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(issue.reason)
+                        ForEach(issue.anchors, id: \.id) { anchor in
+                            Button("核对文字框 " + anchor.id) { jump(anchor) }.buttonStyle(.link)
+                                .accessibilityIdentifier("export-layout-jump-\(page.id)-\(anchor.id)")
+                        }
+                    }
+                }
                 if result.origin == .derived {
                     Text("视觉辅助沿用普通翻译的识别框和手改。普通机翻不会带入这次导出。")
                 }

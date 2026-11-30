@@ -74,7 +74,7 @@ Open **… → 本作译名… → 核对旧译文** to check the current chapte
 ### Export manga
 
 1. Click **Export manga** (`导出漫画`) and choose the whole chapter or specific pages. Use the page numbers in the reader, for example `1, 3, 5–8`.
-2. Choose ordinary or vision-assisted translations for this export. The default follows your reader setting. Review the selected pages for missing recognition, text that needs checking and differing manual translations in the other mode. You can change the export source, open a page to inspect it or continue with the selected source. Each mode keeps its own edits.
+2. Choose ordinary or vision-assisted translations for this export. The default follows your reader setting. Review the selected pages for missing recognition, text that needs checking, manual edits in the other mode, and bubbles that the current layout cannot fill. Choose **检查排版** to check pages whose repair regions are unavailable. Select a reported text box to open that bubble in the export's translation mode.
 3. If only ordinary results exist, the vision source can inherit OCR and saved manual edits. To include other translations in the vision edition, translate the page in vision mode first. If only vision results exist, process the page in ordinary mode before exporting an ordinary edition.
 4. Set the destination and folder name, then start the export. If the source changes before confirmation, review the updated results. A new installation defaults to Documents and remembers the destination after a successful export.
 
