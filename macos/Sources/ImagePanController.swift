@@ -31,10 +31,16 @@ import SwiftUI
         NSCursor.closedHand.set()
     }
 
-    func endDrag() {
-        if dragOrigin != nil { NSCursor.openHand.set() }
+    func endDrag(cursor: NSCursor = .openHand) {
+        if dragOrigin != nil { cursor.set() }
         dragOrigin = nil
     }
+}
+
+struct ReaderCropScrollRequest {
+    enum Target { case center(CGPoint), keepCenter }
+    let id: UUID
+    let target: Target
 }
 
 /// Own the image's native scroll container rather than probing SwiftUI's
@@ -43,7 +49,9 @@ struct PannableImageScrollView<Content: View>: NSViewRepresentable {
     let controller: ImagePanController
     let documentSize: CGSize
     let pageID: URL?
-    var isPanEnabled = true
+    let imageFrame: CGRect
+    let cropSessionID: UUID?
+    let cropScrollRequest: ReaderCropScrollRequest?
     @ViewBuilder var content: () -> Content
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -66,8 +74,6 @@ struct PannableImageScrollView<Content: View>: NSViewRepresentable {
         pan.buttonMask = 1
         pan.delaysPrimaryMouseButtonEvents = false
         pan.delegate = context.coordinator
-        context.coordinator.pan = pan
-        pan.isEnabled = isPanEnabled
         scroll.addGestureRecognizer(pan)
         controller.attach(to: scroll)
         return scroll
@@ -76,23 +82,79 @@ struct PannableImageScrollView<Content: View>: NSViewRepresentable {
     func updateNSView(_ scroll: NSScrollView, context: Context) {
         let coordinator = context.coordinator
         coordinator.controller = controller
-        coordinator.pan?.isEnabled = isPanEnabled
         controller.attach(to: scroll)
         guard let host = coordinator.host else { return }
+        let clip = scroll.contentView
+        let changedPage = coordinator.pageID != pageID
+        let changedMode = coordinator.cropSessionID != cropSessionID
+        let previousImageFrame = coordinator.imageFrame
+        let oldCenter = coordinator.documentPoint(
+            host.convert(CGPoint(x: clip.bounds.midX, y: clip.bounds.midY), from: clip), in: host
+        )
+        if changedMode {
+            controller.endDrag()
+            if cropSessionID != nil {
+                coordinator.readingPosition = changedPage ? nil :
+                    (origin: clip.bounds.origin, center: oldCenter, imageFrame: previousImageFrame)
+            }
+            coordinator.cropSessionID = cropSessionID
+            coordinator.cropRequestID = nil
+            (scroll as? ImageScrollView)?.usesCropCursor = cropSessionID != nil
+            scroll.window?.invalidateCursorRects(for: scroll)
+        }
         let size = CGSize(width: max(scroll.contentSize.width, documentSize.width),
                           height: max(scroll.contentSize.height, documentSize.height))
         host.rootView = AnyView(content().frame(width: size.width, height: size.height, alignment: .topLeading))
         host.setFrameSize(size)
         scroll.layoutSubtreeIfNeeded()
-        if coordinator.pageID != pageID {
+        var desired = clip.bounds
+        if changedPage {
             controller.endDrag()
-            scroll.contentView.scroll(to: .zero)
             coordinator.pageID = pageID
-        } else {
-            let clip = scroll.contentView
-            clip.scroll(to: clip.constrainBoundsRect(clip.bounds).origin)
+            coordinator.readingPosition = nil
+            desired.origin = .zero
         }
-        scroll.reflectScrolledClipView(scroll.contentView)
+        let center: CGPoint?
+        if let request = cropScrollRequest {
+            if coordinator.cropRequestID != request.id {
+                coordinator.cropRequestID = request.id
+                controller.endDrag()
+                switch request.target {
+                case .center(let point): center = point
+                case .keepCenter: center = imageCenter(from: oldCenter, oldFrame: previousImageFrame)
+                }
+            } else if previousImageFrame != imageFrame {
+                center = imageCenter(from: oldCenter, oldFrame: previousImageFrame)
+            } else {
+                center = nil
+            }
+        } else if changedMode, let restore = coordinator.readingPosition {
+            coordinator.readingPosition = nil
+            if restore.imageFrame == imageFrame {
+                desired.origin = restore.origin
+                center = nil
+            } else {
+                center = imageCenter(from: restore.center, oldFrame: restore.imageFrame)
+            }
+        } else {
+            center = nil
+        }
+        if let center {
+            let point = clip.convert(coordinator.documentPoint(center, in: host), from: host)
+            desired.origin = CGPoint(x: point.x - desired.width / 2, y: point.y - desired.height / 2)
+        }
+        coordinator.imageFrame = imageFrame
+        clip.scroll(to: clip.constrainBoundsRect(desired).origin)
+        scroll.reflectScrolledClipView(clip)
+    }
+
+    private func imageCenter(from point: CGPoint, oldFrame: CGRect) -> CGPoint {
+        guard oldFrame.width > 0, oldFrame.height > 0 else {
+            return CGPoint(x: imageFrame.midX, y: imageFrame.midY)
+        }
+        let x = (point.x - oldFrame.minX) / oldFrame.width
+        let y = (point.y - oldFrame.minY) / oldFrame.height
+        return CGPoint(x: imageFrame.minX + x * imageFrame.width, y: imageFrame.minY + y * imageFrame.height)
     }
 
     static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
@@ -102,8 +164,17 @@ struct PannableImageScrollView<Content: View>: NSViewRepresentable {
     @MainActor final class Coordinator: NSObject, NSGestureRecognizerDelegate {
         var host: NSHostingView<AnyView>?
         weak var controller: ImagePanController?
-        weak var pan: NSPanGestureRecognizer?
         var pageID: URL?
+        var cropSessionID: UUID?
+        var cropRequestID: UUID?
+        var imageFrame = CGRect.zero
+        var readingPosition: (origin: CGPoint, center: CGPoint, imageFrame: CGRect)?
+
+        /// Conversion between SwiftUI's top-leading layout and the hosting view's local axes.
+        func documentPoint(_ point: CGPoint, in host: NSView) -> CGPoint {
+            guard !host.isFlipped else { return point }
+            return CGPoint(x: point.x, y: host.bounds.maxY - point.y)
+        }
 
         @objc func panned(_ recognizer: NSPanGestureRecognizer) {
             guard let view = recognizer.view else { return }
@@ -112,9 +183,9 @@ struct PannableImageScrollView<Content: View>: NSViewRepresentable {
                 let delta = recognizer.translation(in: view)
                 controller?.drag(translation: CGSize(width: delta.x,
                     height: view.isFlipped ? delta.y : -delta.y))
-                if recognizer.state == .ended { controller?.endDrag() }
+                if recognizer.state == .ended { controller?.endDrag(cursor: cropSessionID == nil ? .openHand : .crosshair) }
             case .cancelled, .failed:
-                controller?.endDrag()
+                controller?.endDrag(cursor: cropSessionID == nil ? .openHand : .crosshair)
             default: break
             }
         }
@@ -123,6 +194,7 @@ struct PannableImageScrollView<Content: View>: NSViewRepresentable {
                                shouldRecognizeSimultaneouslyWith otherGestureRecognizer: NSGestureRecognizer) -> Bool { true }
 
         func gestureRecognizer(_ recognizer: NSGestureRecognizer, shouldAttemptToRecognizeWith event: NSEvent) -> Bool {
+            if cropSessionID != nil { return event.modifierFlags.contains(.option) }
             guard let scroll = recognizer.view, let parent = scroll.superview,
                   let surface = scroll.hitTest(parent.convert(event.locationInWindow, from: nil)) as? ReaderTextFrameEditor.Surface
             else { return true }
@@ -131,9 +203,11 @@ struct PannableImageScrollView<Content: View>: NSViewRepresentable {
     }
 
     private final class ImageScrollView: NSScrollView {
+        var usesCropCursor = false
+
         override func resetCursorRects() {
             super.resetCursorRects()
-            addCursorRect(contentView.frame, cursor: .openHand)
+            if !usesCropCursor { addCursorRect(contentView.frame, cursor: .openHand) }
         }
     }
 }

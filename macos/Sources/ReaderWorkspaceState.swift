@@ -102,10 +102,10 @@ enum ReaderCanvasGeometry {
                       height: max(12, (block.box[3] - block.box[1]) * scaleY))
     }
 
-    static func layout(image: CGSize, viewport: CGSize, zoom: Double) -> Layout {
+    static func layout(image: CGSize, viewport: CGSize, zoom: Double, maximumZoom: Double = 3) -> Layout {
         let width = max(1, image.width), height = max(1, image.height)
         let fit = min(max(1, viewport.width - 32) / width, max(1, viewport.height - 32) / height)
-        let scale = fit * max(0.5, min(3, zoom))
+        let scale = fit * max(0.5, min(maximumZoom, zoom))
         let fitted = CGSize(width: width * scale, height: height * scale)
         let document = CGSize(width: max(viewport.width, fitted.width + 32),
                               height: max(viewport.height, fitted.height + 32))

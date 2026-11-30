@@ -18,6 +18,7 @@ struct TextBlock: Codable, Identifiable {
     var error: String
     var retranslation_error: String?
     var source_translation_pending: Bool?
+    var source_boxes: [[Double]]?
     var typography_anchor: [Double]?
     var vertical: Bool
     var edited: Bool

@@ -87,6 +87,7 @@ private struct NativeLoadedPage: Decodable {
     private var layoutImage: URL?
     var srSettings: [String: Any] { ["engine": srEngine, "target": srTarget, "axis": srAxis, "preset": srPreset] }
     func changeEnhancement() {
+        guard cropSession == nil else { return }
         if srEngine == "metalfx" { srPreset = "standard" }
         error = nil; srStatus = ""
         page = nil; cacheURL = nil; pageRevision = nil; effectiveImage = nil; layoutImage = nil
@@ -132,6 +133,7 @@ private struct NativeLoadedPage: Decodable {
     @Published private(set) var lastChapterExport: URL?
     @Published private(set) var lastChapterExportOmissions: [Int: [ChapterExport.Omission]] = [:]
     private var task: Task<Void, Never>?
+    private var cropPreviews: [UUID: Task<Void, Never>] = [:]
     private var pageTask: Task<Void, Never>?
     private var pageRequest = UUID()
     private var operationRequest = UUID()
@@ -305,7 +307,7 @@ private struct NativeLoadedPage: Decodable {
     }
 
     func chooseProcessingMode(_ value: String) {
-        guard !busy, ["text", "vision"].contains(value), value != "vision" || connection.provider == "omlx" else { return }
+        guard cropSession == nil, !busy, ["text", "vision"].contains(value), value != "vision" || connection.provider == "omlx" else { return }
         processingMode = value
         defaults.set(value, forKey: "processingMode")
         if value == "vision", availableModels.contains("Qwen3.8-27B-Uncensored-MLX-4bit") {
@@ -315,7 +317,7 @@ private struct NativeLoadedPage: Decodable {
     }
 
     func applyConnection(_ config: TranslationConnection, model: String, models: [String], rememberKey: Bool) throws {
-        guard !shuttingDown, !busy else { throw ConnectionError("请等待当前任务结束后再切换接口。") }
+        guard cropSession == nil, !shuttingDown, !busy else { throw ConnectionError("请等待当前任务结束后再切换接口。") }
         guard models.contains(model) else { throw ConnectionError("请先获取并选择一个模型。") }
         if let configurationLoadError { throw ConnectionError(configurationLoadError) }
         let config = try config.normalized()
@@ -430,6 +432,7 @@ private struct NativeLoadedPage: Decodable {
     }
 
     func chooseFolder() {
+        guard cropSession == nil else { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -443,7 +446,7 @@ private struct NativeLoadedPage: Decodable {
     }
 
     func loadFolder(_ url: URL, restore: Bool = false) {
-        guard !busy else { return }
+        guard cropSession == nil, !busy else { return }
         let request = UUID()
         folderRequest = request
         message = "正在读取漫画文件夹…"
@@ -487,7 +490,7 @@ private struct NativeLoadedPage: Decodable {
     }
 
     func select(_ url: URL) {
-        cancelCrop()
+        guard cropSession == nil else { return }
         effectiveImage = nil; layoutImage = nil
         selected = url; error = nil
         originalPixelSize = ChapterTypography.originalSize(at: url)
@@ -518,7 +521,7 @@ private struct NativeLoadedPage: Decodable {
     }
 
     func reloadPage(updateMessage: Bool = false, useOriginalImage: Bool = false, retryChangedRevision: Bool = true) {
-        cancelCrop()
+        guard cropSession == nil else { return }
         pageTask?.cancel()
         pageRequest = UUID()
         resetReadingRegions()
@@ -818,17 +821,16 @@ private struct NativeLoadedPage: Decodable {
     func beginCrop() {
         guard canBeginCrop, let selected, let cacheURL, let original = NSImage(contentsOf: selected),
               let canvas = page.map({ CGSize(width: $0.width, height: $0.height) }) ?? ChapterTypography.originalSize(at: selected) else { return }
-        let target = page?.blocks.first { $0.id == selectedBlock && !$0.keepsOriginal }?.id
         cropSession = ReaderCropSession(image: selected, cache: cacheURL, revision: pageRevision,
-                                        original: original, canvas: canvas, placement: target == nil ? .new : .prepend,
-                                        target: target)
+                                        original: original, canvas: canvas)
         error = nil
     }
 
     func cancelCrop() {
-        guard let session = cropSession, session.phase != .applying else { return }
+        guard let session = cropSession, !session.applying else { return }
+        for preview in cropPreviews.values { preview.cancel() }
+        cropPreviews.removeAll()
         cropSession = nil
-        if session.phase == .recognizing { task?.cancel() }
     }
 
     func dismissCropReview() {
@@ -837,76 +839,142 @@ private struct NativeLoadedPage: Decodable {
         if reload { reloadPage(updateMessage: true) }
     }
 
-    func reselectCrop() {
-        guard cropSession?.phase == .reviewing else { return }
-        cropSession?.box = []
-        cropSession?.source = ""
-        cropSession?.issue = nil
-        cropSession?.phase = .selecting
+    func activateCrop(_ id: UUID) {
+        guard cropSession?.applying == false else { return }
+        cropSession?.activeID = id
+        cropSession?.replacingID = nil
+    }
+
+    func removeCrop(_ id: UUID) {
+        guard var session = cropSession, !session.applying else { return }
+        cropPreviews.removeValue(forKey: id)?.cancel()
+        session.patches.removeAll { $0.id == id }
+        if session.activeID == id { session.activeID = session.patches.last?.id }
+        if session.replacingID == id { session.replacingID = nil }
+        session.issue = nil
+        cropSession = session
+    }
+
+    func reselectCrop(_ id: UUID) {
+        guard var session = cropSession, !session.applying, !session.outdated else { return }
+        session.activeID = id
+        session.replacingID = id
+        session.issue = nil
+        cropSession = session
+    }
+
+    func selectCrop(_ box: [Int]) {
+        guard var session = cropSession, !session.applying, !session.outdated,
+              let rect = ReaderCropSession.rect(box.map(Double.init)) else { return }
+        let blocks = page?.blocks ?? []
+        let covered = ReaderCropSession.coveredBlocks(rect, blocks: blocks)
+        if ReaderCropSession.needsSplit(rect, covered: covered) {
+            session.scope = rect
+            session.scopeTargets = covered.map(\.id)
+            session.scopeID = UUID()
+            session.issue = nil
+            cropSession = session
+            return
+        }
+
+        let candidates = ReaderCropSession.candidates(for: rect, blocks: blocks)
+        let suggested = candidates.count == 1 ? candidates.first : nil
+        let id = session.replacingID ?? UUID()
+        let patch = ReaderCropPatch(id: id, box: rect, target: suggested?.target,
+                                    placement: suggested?.placement ?? (candidates.isEmpty ? .new : .prepend),
+                                    candidates: candidates, overlaps: covered.map(\.id))
+        if let index = session.patches.firstIndex(where: { $0.id == id }) {
+            session.patches[index] = patch
+        } else {
+            session.patches.append(patch)
+        }
+        // An earlier confirmation concerned other geometry. Recheck both sides
+        // when a fresh rectangle crosses a staged selection.
+        for index in session.patches.indices where session.patches[index].id != id
+            && ReaderCropSession.overlap(rect, session.patches[index].box) >= 0.20 {
+            session.patches[index].overlapConfirmed = false
+        }
+        session.activeID = id
+        session.replacingID = nil
+        session.issue = nil
+        cropSession = session
+        retryCrop(id)
     }
 
     private func cropRequest(_ session: ReaderCropSession) -> [String: Any] {
-        var request: [String: Any] = ["image": session.image.path, "cache": session.cache.path, "box": session.box]
-        if let revision = session.revision { request["revision"] = revision }
-        return request
+        var values: [String: Any] = ["image": session.image.path, "cache": session.cache.path]
+        if let revision = session.revision { values["revision"] = revision }
+        return values
     }
 
-    func previewCrop(_ box: [Int]) {
-        guard !busy, var session = cropSession, session.phase == .selecting, box.count == 4 else { return }
-        session.box = box
-        session.phase = .recognizing
-        cropSession = session
-        busy = true
-        task = Task {
-            defer { busy = false; task = nil }
+    func retryCrop(_ id: UUID) {
+        guard let session = cropSession, !session.outdated, !session.applying,
+              let index = session.patches.firstIndex(where: { $0.id == id }) else { return }
+        let rect = session.patches[index].box
+        let box = [Int(rect.minX), Int(rect.minY), Int(rect.maxX), Int(rect.maxY)]
+        var values = cropRequest(session)
+        values["box"] = box
+        cropPreviews[id]?.cancel()
+        cropSession?.patches[index].loading = true
+        cropSession?.patches[index].error = nil
+        cropPreviews[id] = Task {
+            defer { if !Task.isCancelled { cropPreviews.removeValue(forKey: id) } }
             do {
                 struct Preview: Decodable { let source: String; let box: [Int]; let revision: String? }
-                let data = try await nativeCore.request("ocr_crop_preview", values: cropRequest(session))
+                let data = try await nativeCore.request("ocr_crop_preview", values: values)
                 let result = try JSONDecoder().decode(Preview.self, from: data)
-                guard !Task.isCancelled, cropSession?.id == session.id, result.revision == session.revision,
-                      result.box == box else {
-                    if cropSession?.id == session.id { cancelCrop() }
+                guard !Task.isCancelled, cropSession?.id == session.id,
+                      let current = cropSession?.patches.firstIndex(where: { $0.id == id }) else { return }
+                cropSession?.patches[current].loading = false
+                guard result.revision == session.revision, result.box == box else {
+                    cropSession?.outdated = true
+                    cropSession?.issue = "识别结果与选区版本不一致，请重新载入本页。"
                     return
                 }
-                cropSession?.source = result.source
-                cropSession?.phase = .reviewing
+                cropSession?.patches[current].source = result.source
             } catch {
-                guard !Task.isCancelled, cropSession?.id == session.id else { return }
+                guard !Task.isCancelled, cropSession?.id == session.id,
+                      let current = cropSession?.patches.firstIndex(where: { $0.id == id }) else { return }
+                cropSession?.patches[current].loading = false
                 if (error as? NativeCoreService.Failure)?.code == "page_revision_changed" {
                     cropSession?.outdated = true
-                    cropSession?.issue = "本页内容已更新，请重新载入后圈选。"
+                    cropSession?.issue = "本页已有其他修改。可以先复制补字草稿，再关闭并重新载入。"
                 } else {
-                    cropSession?.issue = "识别失败，可重选范围或手动输入日文。\(error.localizedDescription)"
+                    cropSession?.patches[current].error = "识别失败，可重试、重框或手动输入日文。"
                 }
-                cropSession?.phase = .reviewing
             }
         }
     }
 
-    func applyCrop(translation: String) {
-        guard !busy, let session = cropSession, session.phase == .reviewing, !session.outdated, session.image == selected,
-              session.cache == cacheURL, session.revision == pageRevision else { return }
-        let source = session.source.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !source.isEmpty else { return }
-        var values = cropRequest(session)
-        values["placement"] = session.placement.rawValue
-        values["source"] = source
-        if session.placement != .new {
-            guard let id = session.target, page?.blocks.contains(where: { $0.id == id && !$0.keepsOriginal }) == true else { return }
-            values["block_id"] = id
+    func canSaveCrop(workspace: ReaderWorkspaceState) -> Bool {
+        guard !busy, let session = cropSession, !session.applying, !session.outdated, !session.patches.isEmpty,
+              session.replacingID == nil, selected == session.image, cacheURL == session.cache,
+              pageRevision == session.revision else { return false }
+        return session.patches.allSatisfy { patch in
+            guard !patch.loading, !patch.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  !session.hasDuplicateBox(patch),
+                  (patch.overlaps.isEmpty && !session.patchConflict(patch)) || patch.overlapConfirmed else { return false }
+            if patch.placement == .new { return patch.target == nil }
+            guard let block = page?.blocks.first(where: { $0.id == patch.target && !$0.keepsOriginal }) else { return false }
+            let key = ReaderDraftKey(cache: session.cache.path, blockID: block.id)
+            return !workspace.draft(for: key, block: block).changed
         }
-        let confirmed = translation.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !confirmed.isEmpty { values["translation"] = confirmed }
+    }
+
+    func saveCrop(workspace: ReaderWorkspaceState) {
+        guard canSaveCrop(workspace: workspace), let session = cropSession else { return }
+        var values = cropRequest(session)
+        values["selections"] = session.selections
         cropSession?.issue = nil
-        cropSession?.phase = .applying
+        cropSession?.applying = true
         busy = true
         task = Task {
             defer { busy = false; task = nil }
             do {
-                let data = try await nativeCore.request("ocr_crop_apply", values: values)
+                let data = try await nativeCore.request("ocr_crop_apply_batch", values: values)
                 let result = try JSONDecoder().decode(NativeLoadedPage.self, from: data)
                 cropSession = nil
-                guard self.selected == session.image, cacheURL == session.cache else { return }
+                guard selected == session.image, cacheURL == session.cache else { return }
                 if let id = result.block_id { selectedBlock = id }
                 pageTask?.cancel()
                 pageRequest = UUID()
@@ -914,17 +982,16 @@ private struct NativeLoadedPage: Decodable {
                 resetReadingRegions()
                 pageRevision = result.revision
                 page = result.page
-                displayMode = confirmed.isEmpty ? 1 : 2
+                displayMode = session.selections.allSatisfy { $0["translation"] == nil } ? 1 : 2
                 prepareReadingRegions(cache: session.cache)
-                message = confirmed.isEmpty ? "已保存圈选日文，可核对译文或重新翻译。" : "已保存圈选日文与译文"
+                message = "已保存 " + String(session.patches.count) + " 处补字"
             } catch {
-                if let failure = error as? NativeCoreService.Failure, failure.code == "page_revision_changed" {
+                cropSession?.applying = false
+                if (error as? NativeCoreService.Failure)?.code == "page_revision_changed" {
                     cropSession?.outdated = true
-                    cropSession?.issue = "本页已有其他修改。可先复制这里的日文或译文，再关闭并重新载入。"
-                    cropSession?.phase = .reviewing
+                    cropSession?.issue = "本页已有其他修改。可以先复制补字草稿，再关闭并重新载入。"
                 } else {
-                    cropSession?.issue = "保存失败：\(error.localizedDescription)"
-                    cropSession?.phase = .reviewing
+                    cropSession?.issue = "保存失败：" + error.localizedDescription
                 }
             }
         }
@@ -936,7 +1003,7 @@ private struct NativeLoadedPage: Decodable {
     }
 
     func run(operation: String = "both", batch: Bool = false, blockID: String? = nil) {
-        guard !shuttingDown, !busy, !openingFolder, !preparingImage, let selected else { return }
+        guard cropSession == nil, !shuttingDown, !busy, !openingFolder, !preparingImage, let selected else { return }
         let jobConnection = connection
         var options: [String: Any] = ["mode": processingMode, "model": model, "provider": jobConnection.provider,
             "base_url": jobConnection.baseURL, "key": jobConnection.apiKey]
@@ -957,7 +1024,7 @@ private struct NativeLoadedPage: Decodable {
     }
 
     var canEnhanceChapter: Bool {
-        !busy && !preparingImage && folderRequest == nil && selected != nil && !files.isEmpty
+        cropSession == nil && !busy && !preparingImage && folderRequest == nil && selected != nil && !files.isEmpty
     }
 
     func enhanceChapter() {
@@ -1001,7 +1068,6 @@ private struct NativeLoadedPage: Decodable {
             error = reason
             completion?(.failed(reason))
         }
-        cancelCrop()
         guard let first = options.pages.first, let last = options.pages.last, first >= 1, last <= files.count else {
             reject("请选择第 1 页到第 \(files.count) 页之间要导出的页码。")
             return
@@ -1107,7 +1173,7 @@ private struct NativeLoadedPage: Decodable {
     }
 
     private func runQueue(_ urls: [URL], operation: String, options: [String: Any] = [:]) {
-        cancelCrop()
+        guard cropSession == nil else { return }
         let enhancing = operation == "enhance"
         if !enhancing {
             for url in urls { pageProcessingErrors.removeValue(forKey: url) }
@@ -1249,6 +1315,8 @@ private struct NativeLoadedPage: Decodable {
     }
     private func prepareForShutdown() {
         shuttingDown = true
+        for preview in cropPreviews.values { preview.cancel() }
+        cropPreviews.removeAll()
         folderRequest = nil; connectionRequest = nil
         pageTask?.cancel(); readingTask?.cancel(); task?.cancel(); modelTimer?.invalidate()
     }
@@ -1304,10 +1372,10 @@ private struct NativeLoadedPage: Decodable {
             .commands {
                 CommandGroup(after: .appSettings) {
                     Button("翻译接口设置…") { reader.showConnectionSettings = true }
-                        .keyboardShortcut(",").disabled(reader.busy)
+                        .keyboardShortcut(",").disabled(reader.busy || reader.cropSession != nil)
                 }
                 CommandGroup(replacing: .newItem) {
-                    Button("打开漫画文件夹…") { reader.chooseFolder() }.keyboardShortcut("o").disabled(reader.busy)
+                    Button("打开漫画文件夹…") { reader.chooseFolder() }.keyboardShortcut("o").disabled(reader.busy || reader.cropSession != nil)
                 }
             }
     }

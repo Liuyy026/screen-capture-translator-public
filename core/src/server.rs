@@ -131,7 +131,7 @@ async fn execute(runtime:&Runtime,job:&Job,output:&mpsc::Sender<Value>,display_g
             let _activity=runtime.cache_policy.activity().await?;
             runtime.edit(Path::new(required(r,"cache")?),required(r,"block_id")?,&r["values"],r["revision"].as_str(),r["image"].as_str().map(Path::new)).await
         },
-        "ocr_crop_preview" | "ocr_crop_apply" => {
+        "ocr_crop_preview" | "ocr_crop_apply" | "ocr_crop_apply_batch" => {
             let _activity = runtime.cache_policy.activity().await?;
             runtime.ocr_crop(r).await
         },
@@ -237,7 +237,7 @@ pub async fn serve(runtime:Runtime)->Result<()>{
             });
         }
         let job=Job{id:id.clone(),request,cancel:receiver};
-        if matches!(job.request["op"].as_str(), Some("process" | "unload_model" | "ocr_crop_preview" | "ocr_crop_apply")){
+        if matches!(job.request["op"].as_str(), Some("process" | "unload_model" | "ocr_crop_preview" | "ocr_crop_apply" | "ocr_crop_apply_batch")){
             if queue.try_send(job).is_err(){registry.lock().await.remove(&id);
                 let _=output.send(json!({"id":id,"event":"error","error":"处理队列已满，请稍后重试"})).await;
             }

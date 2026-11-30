@@ -57,7 +57,7 @@ When a box looks like blank space or screentone, the reader pauses translation a
 
 ### Correct missed text and move a translation
 
-Click **圈选补识别** in the dialogue inspector and drag around one missed line or column on the original page. Check the Japanese, then choose a new dialogue or prepend or append it to an existing one. You can enter the full Chinese translation at the same time. Saving just the Japanese keeps the previous translation in the inspector for review or retranslation before typesetting.
+Click **圈选补识别** to open the correction inspector. Drag around a missed line or column on the original page. A broad selection covering multiple dialogues zooms the canvas so you can mark each missing strip separately. Review the Japanese and the complete sentence for each destination, or create a new dialogue. If two destinations are plausible, choose between their previews. Check overlapping selections against the original image. Save commits the strips together. You can supply a complete Chinese translation for each affected dialogue or keep its previous translation for review.
 
 In Chinese view, open the inspector and select a dialogue. Drag inside its frame to move the translation, or drag either side handle to change its width. Cleanup stays at the source text. The chapter saves the position for reading and PNG export. Click **恢复位置** under typography to return to automatic placement and keep the font size.
 

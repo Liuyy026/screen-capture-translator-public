@@ -215,10 +215,63 @@ fn apply_selection(page: &mut Value, request: &Value, bounds: Box4) -> Result<St
     Ok(block["id"].as_str().unwrap().to_owned())
 }
 
+fn apply_batch(
+    page: &mut Value,
+    selections: &Value,
+    width: i32,
+    height: i32,
+) -> Result<Vec<String>> {
+    let selections = selections
+        .as_array()
+        .filter(|selections| !selections.is_empty())
+        .context("请至少添加一个圈选")?;
+    let targets: HashSet<_> = array(&page["blocks"])
+        .iter()
+        .filter_map(|block| block["id"].as_str())
+        .collect();
+    let mut seen_boxes = HashSet::new();
+    let bounds = selections
+        .iter()
+        .enumerate()
+        .map(|(index, selection)| {
+            let bounds = crop_box(&selection["box"], width, height)
+                .map_err(|error| anyhow::anyhow!("第 {} 个圈选：{error}", index + 1))?;
+            ensure!(
+                seen_boxes.insert(bounds),
+                "第 {} 个圈选与此前的范围相同",
+                index + 1
+            );
+            if matches!(selection["placement"].as_str(), Some("prepend" | "append")) {
+                ensure!(
+                    selection["block_id"]
+                        .as_str()
+                        .is_some_and(|id| targets.contains(id)),
+                    "第 {} 个圈选的合并目标不在原页面中",
+                    index + 1
+                );
+            }
+            Ok(bounds)
+        })
+        .collect::<Result<Vec<_>>>()?;
+    selections
+        .iter()
+        .zip(bounds)
+        .enumerate()
+        .map(|(index, (selection, bounds))| {
+            apply_selection(page, selection, bounds)
+                .map_err(|error| anyhow::anyhow!("第 {} 个圈选：{error}", index + 1))
+        })
+        .collect()
+}
+
 // A changed OCR input invalidates the previous whole-dialogue result. Keep
 // that source, mapping and translation available for recovery if regrouping
 // invalidates a legacy result that cannot be reconstructed from its blocks.
-fn retain_previous_dialogues(page: &mut Value, previous: &[Value], changed_id: &str) -> Result<()> {
+fn retain_previous_dialogues(
+    page: &mut Value,
+    previous: &[Value],
+    changed_ids: &HashSet<&str>,
+) -> Result<()> {
     let groups = page["dialogues"]
         .as_array_mut()
         .context("页面缺少对白分组")?;
@@ -231,7 +284,9 @@ fn retain_previous_dialogues(page: &mut Value, previous: &[Value], changed_id: &
                 None => {
                     old["source"].is_string()
                         && d["source"] == old["source"]
-                        && !array(&old["block_ids"]).iter().any(|id| id == changed_id)
+                        && !array(&old["block_ids"])
+                            .iter()
+                            .any(|id| id.as_str().is_some_and(|id| changed_ids.contains(id)))
                 }
             };
             same_input && d["block_ids"] == old["block_ids"]
@@ -306,8 +361,8 @@ impl Runtime {
                     && page["layout_provenance"]["source_sha256"] == cache_source_digest(cache)?),
             "页面缓存和原图尺寸不同，请重新载入"
         );
-        let bounds = crop_box(&request["box"], width, height)?;
         if request["op"] == "ocr_crop_preview" {
+            let bounds = crop_box(&request["box"], width, height)?;
             let crop = original_crop(&color, bounds, width, height)?;
             let text = self.models.lock().await.ocr_crop(&crop).await?;
             read_page_image(source, cache)?;
@@ -316,7 +371,13 @@ impl Runtime {
         }
 
         let previous_groups = array(&page["dialogues"]).to_vec();
-        let id = apply_selection(&mut page, request, bounds)?;
+        let batch = request["op"] == "ocr_crop_apply_batch";
+        let ids = if batch {
+            apply_batch(&mut page, &request["selections"], width, height)?
+        } else {
+            let bounds = crop_box(&request["box"], width, height)?;
+            vec![apply_selection(&mut page, request, bounds)?]
+        };
         let canvas = page_source::source_canvas(&page, &original)?;
         let gray = if matches!(&canvas, std::borrow::Cow::Borrowed(_)) {
             imaging::color_to_gray(&color)?
@@ -329,15 +390,21 @@ impl Runtime {
         overlay::ensure_gray(&mut page, Some(&gray))?;
         crate::panels::ensure_gray(&mut page, &gray)?;
         structure::ensure(&mut page, None)?;
-        retain_previous_dialogues(&mut page, &previous_groups, &id)?;
+        let changed_ids = ids.iter().map(String::as_str).collect();
+        retain_previous_dialogues(&mut page, &previous_groups, &changed_ids)?;
         crate::translation_cache::mark_manual(&mut page);
         let encoded = serde_json::to_vec_pretty(&page)?;
         read_page_image(source, cache)?;
         page_snapshot(cache, revision)?;
         persistence::atomic_bytes(cache, &encoded)?;
-        Ok(
-            json!({"cache":cache,"page":page,"revision":format!("{:x}",Sha256::digest(&encoded)),"block_id":id}),
-        )
+        let mut result = json!({
+            "cache":cache, "page":page, "revision":format!("{:x}", Sha256::digest(&encoded)),
+            "block_id":ids.last().unwrap()
+        });
+        if batch {
+            result["block_ids"] = json!(ids);
+        }
+        Ok(result)
     }
 }
 
@@ -451,21 +518,47 @@ mod tests {
         let displaced = json!({"id":"d2","block_ids":["3"],"input_signature":"old","full_translation":"旧整句"});
         let mut page = json!({"dialogues":[{"block_ids":["1","2"],"input_signature":"same","id":"d1"},
             {"block_ids":["3","4"],"input_signature":"changed","id":"d2"}]});
-        retain_previous_dialogues(&mut page, &[stable.clone(), displaced.clone()], "3")?;
+        retain_previous_dialogues(
+            &mut page,
+            &[stable.clone(), displaced.clone()],
+            &HashSet::from(["3"]),
+        )?;
         assert_eq!(page["dialogues"][0], stable);
         assert!(page["dialogues"][1].get("full_translation").is_none());
         assert_eq!(page["prior_dialogue_translations"], json!([displaced]));
         let mut legacy = json!({"blocks":[{"id":"8","source":"猫","translation":"猫咪"}],
             "dialogues":[{"id":"d1","block_ids":["8"],"source":"猫","input_signature":"modern"}]});
         let old = json!({"id":"d1","block_ids":["8"],"source":"猫","full_translation":"猫咪","mapping":{"8":"猫咪"}});
-        retain_previous_dialogues(&mut legacy, &[old], "3")?;
+        retain_previous_dialogues(&mut legacy, &[old], &HashSet::from(["3"]))?;
         assert_eq!(legacy["dialogues"][0]["full_translation"], "猫咪");
         assert_eq!(legacy["dialogues"][0]["translation_mode"], "dialogue");
         Ok(())
     }
 
-    #[tokio::test]
-    async fn first_page_requires_an_absent_revision_and_has_atomic_stale_rejection() -> Result<()> {
+    #[test]
+    fn legacy_dialogues_are_invalidated_for_each_changed_target() -> Result<()> {
+        let old = [
+            json!({"block_ids":["11"],"source":"前","full_translation":"旧译一"}),
+            json!({"block_ids":["12"],"source":"後","full_translation":"旧译二"}),
+        ];
+        let mut page = json!({"dialogues":[
+            {"block_ids":["11"],"source":"前","input_signature":"new-one"},
+            {"block_ids":["12"],"source":"後","input_signature":"new-two"}
+        ]});
+        retain_previous_dialogues(&mut page, &old, &HashSet::from(["11", "12"]))?;
+        assert_eq!(page["prior_dialogue_translations"], json!(old));
+        assert!(
+            array(&page["dialogues"])
+                .iter()
+                .all(|d| d.get("full_translation").is_none())
+        );
+        Ok(())
+    }
+
+    fn crop_runtime(
+        width: usize,
+        height: usize,
+    ) -> Result<(tempfile::TempDir, Runtime, std::path::PathBuf)> {
         let temp = tempfile::tempdir()?;
         let root = temp.path();
         let worker = root.join("core/python/worker.py");
@@ -481,10 +574,15 @@ mod tests {
             None,
         )?;
         let image = root.join("page.pgm");
-        std::fs::write(
-            &image,
-            [b"P5\n36 36\n255\n".as_slice(), &[250; 1296]].concat(),
-        )?;
+        let mut pixels = format!("P5\n{width} {height}\n255\n").into_bytes();
+        pixels.resize(pixels.len() + width * height, 250);
+        std::fs::write(&image, pixels)?;
+        Ok((temp, runtime, image))
+    }
+
+    #[tokio::test]
+    async fn first_page_requires_an_absent_revision_and_has_atomic_stale_rejection() -> Result<()> {
+        let (_temp, runtime, image) = crop_runtime(36, 36)?;
         let cache = runtime.cache_for(&image, "text")?;
         let mut req = json!({"op":"ocr_crop_apply","image":image,"cache":cache,"box":[8,4,14,29],
             "placement":"new","source":"確認"});
@@ -492,6 +590,7 @@ mod tests {
         assert!(cache.is_file());
         assert_eq!(first["page"]["cache_retention"]["kind"], "manual");
         assert_eq!(first["block_id"], "1");
+        assert!(first.get("block_ids").is_none());
         let bytes = std::fs::read(&cache)?;
         assert!(
             runtime
@@ -504,6 +603,119 @@ mod tests {
         req["revision"] = first["revision"].clone();
         req["box"] = json!([-1, 25, 31, 30]);
         assert!(runtime.ocr_crop(&req).await.is_err());
+        assert_eq!(std::fs::read(&cache)?, bytes);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn batch_keeps_selection_order_and_commits_one_page_revision() -> Result<()> {
+        let (_temp, runtime, image) = crop_runtime(140, 100)?;
+        let cache = runtime.cache_for(&image, "text")?;
+        let anchor = json!([60.25, 13.75, 80.4, 62.25]);
+        let existing = json!({"width":140,"height":100,"blocks":[
+            {"id":"11","box":anchor,"source":"本","translation":"旧译文","edited":true,"vertical":true},
+            {"id":"12","box":[112,10,123,61],"source":"猫","translation":"猫咪","edited":true}
+        ]});
+        persistence::atomic_json(&cache, &existing)?;
+        let (_, revision) = committed_page(&cache)?.unwrap();
+        let mut request = json!({
+            "op":"ocr_crop_apply_batch", "image":image, "cache":cache, "revision":revision,
+            "selections":[
+                {"box":[82,12,91,50],"placement":"prepend","block_id":"11","source":"の"},
+                {"box":[93,13,104,51],"placement":"prepend","block_id":"11","source":"私"},
+                {"box":[39,15,61,75],"placement":"append","block_id":"11","source":"屋","translation":"我的书店"},
+                {"box":[123,14,130,61],"placement":"append","block_id":"12","source":"又"},
+                {"box":[22,15,35,56],"placement":"new","source":"こんにちは","translation":"你好"},
+                {"box":[8,16,20,57],"placement":"new","source":"こんにちは"}
+            ]
+        });
+        let result = runtime.ocr_crop(&request).await?;
+        assert_eq!(
+            result["block_ids"],
+            json!(["11", "11", "11", "12", "13", "14"])
+        );
+        assert_eq!(result["block_id"], "14");
+        assert_ne!(result["revision"], revision);
+        let page = &result["page"];
+        let block = &page["blocks"][0];
+        assert_eq!(block["source"], "私の本屋");
+        assert_eq!(block["translation"], "我的书店");
+        assert!(ink::ready(block));
+        assert_eq!(block["typography_anchor"], anchor);
+        assert_eq!(
+            block["source_boxes"],
+            json!([
+                [93, 13, 104, 51],
+                [82, 12, 91, 50],
+                anchor,
+                [39, 15, 61, 75]
+            ])
+        );
+        assert_eq!(
+            block["manual_ocr_boxes"],
+            json!([[82, 12, 91, 50], [93, 13, 104, 51], [39, 15, 61, 75]])
+        );
+        assert_eq!(page["blocks"][1]["source"], "猫又");
+        assert_eq!(page["blocks"][1]["translation"], "猫咪");
+        assert_eq!(page["blocks"][1]["source_translation_pending"], true);
+        assert_eq!(page["blocks"][2]["translation"], "你好");
+        assert_eq!(page["blocks"][3]["translation"], "");
+        assert_eq!(page["cache_retention"]["kind"], "manual");
+        assert_eq!(page["structure"]["block_count"], 4);
+        let bytes = std::fs::read(&cache)?;
+        assert_eq!(&persistence::parse_page(&bytes)?, page);
+        assert_eq!(result["revision"], format!("{:x}", Sha256::digest(&bytes)));
+        assert!(
+            runtime
+                .ocr_crop(&request)
+                .await
+                .unwrap_err()
+                .is::<PageRevisionChanged>()
+        );
+        request["revision"] = result["revision"].clone();
+        std::fs::write(&image, b"changed source pixels")?;
+        assert!(
+            runtime
+                .ocr_crop(&request)
+                .await
+                .unwrap_err()
+                .is::<PageRevisionChanged>()
+        );
+        assert_eq!(std::fs::read(&cache)?, bytes);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn invalid_batch_keeps_every_selection_uncommitted() -> Result<()> {
+        let (_temp, runtime, image) = crop_runtime(36, 36)?;
+        let cache = runtime.cache_for(&image, "text")?;
+        let mut request = json!({
+            "op":"ocr_crop_apply_batch", "image":image, "cache":cache, "selections":[
+                {"box":[8,4,14,29],"placement":"new","source":"確認"},
+                {"box":[21,4,29,29],"placement":"new","source":" "}
+            ]
+        });
+        assert!(runtime.ocr_crop(&request).await.is_err());
+        assert!(!cache.exists());
+        request["selections"][1]["source"] = json!("続き");
+        let result = runtime.ocr_crop(&request).await?;
+        let bytes = std::fs::read(&cache)?;
+        request["revision"] = result["revision"].clone();
+        let valid = json!({"box":[1,22,7,31],"placement":"new","source":"追加"});
+        let invalid_selections = [
+            valid.clone(),
+            json!({"box":[21,4,29,29],"placement":"new","block_id":"1","source":"確認"}),
+            json!({"box":[21,4,29,29],"placement":"append","block_id":"3","source":"確認"}),
+            json!({"box":[21,4,29,29],"placement":"append","block_id":"1","source":"確認","translation":" "}),
+            json!({"box":[-1,25,31,30],"placement":"new","source":"確認"}),
+        ];
+        for invalid in invalid_selections {
+            request["selections"] = json!([valid, invalid]);
+            assert!(runtime.ocr_crop(&request).await.is_err());
+            assert_eq!(std::fs::read(&cache)?, bytes);
+        }
+        request["selections"] = json!([]);
+        assert!(runtime.ocr_crop(&request).await.is_err());
         assert_eq!(std::fs::read(&cache)?, bytes);
         Ok(())
     }

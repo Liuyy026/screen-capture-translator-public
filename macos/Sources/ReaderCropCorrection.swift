@@ -1,10 +1,38 @@
 import AppKit
-import SwiftUI
 
-private typealias CropState<Value> = SwiftUI.State<Value>
+struct ReaderCropCandidate {
+    let target: String
+    let placement: ReaderCropSession.Placement
+}
+
+struct ReaderCropFragment {
+    let text: String
+    let added: Bool
+}
+
+struct ReaderCropPatch: Identifiable {
+    let id: UUID
+    let box: CGRect
+    var source = ""
+    var target: String?
+    var placement: ReaderCropSession.Placement
+    let candidates: [ReaderCropCandidate]
+    let overlaps: [String]
+    var overlapConfirmed = false
+    var loading = false
+    var error: String?
+    var translationKey: String { target.map { "block:" + $0 } ?? "new:" + id.uuidString }
+}
+
+extension TextBlock {
+    var cropSourceRects: [CGRect] {
+        let parts = (source_boxes ?? []).compactMap(ReaderCropSession.rect)
+        if !parts.isEmpty { return parts }
+        return ReaderCropSession.rect(box).map { [$0] } ?? []
+    }
+}
 
 struct ReaderCropSession: Identifiable {
-    enum Phase { case selecting, recognizing, reviewing, applying }
     enum Placement: String { case prepend, append, new }
 
     let id = UUID()
@@ -13,13 +41,22 @@ struct ReaderCropSession: Identifiable {
     let revision: String?
     let original: NSImage
     let canvas: CGSize
-    var phase = Phase.selecting
-    var box: [Int] = []
-    var source = ""
+    var patches: [ReaderCropPatch] = []
+    var activeID: UUID?
+    var replacingID: UUID?
+    var scope: CGRect?
+    var scopeID: UUID?
+    var scopeTargets: [String] = []
+    var translations: [String: String] = [:]
     var issue: String?
+    var applying = false
     var outdated = false
-    var placement: Placement
-    var target: String?
+
+    static func rect(_ edges: [Double]) -> CGRect? {
+        guard edges.count == 4, edges.allSatisfy(\.isFinite),
+              edges[2] > edges[0], edges[3] > edges[1] else { return nil }
+        return CGRect(x: edges[0], y: edges[1], width: edges[2] - edges[0], height: edges[3] - edges[1])
+    }
 
     static func selection(from start: CGPoint, to end: CGPoint, displayed: CGSize, canvas: CGSize) -> [Int]? {
         guard displayed.width > 0, displayed.height > 0, canvas.width > 0, canvas.height > 0 else { return nil }
@@ -31,170 +68,103 @@ struct ReaderCropSession: Identifiable {
                    Int(ceil(c * canvas.width / displayed.width)), Int(ceil(d * canvas.height / displayed.height))]
         return box[2] - box[0] >= 4 && box[3] - box[1] >= 4 ? box : nil
     }
-}
 
-/// The native scroll view hosts this surface over the original image. Tracking
-/// mouse-down through mouse-up keeps the selection independent of zoom and pan.
-struct ReaderCropSelectionView: NSViewRepresentable {
-    let session: ReaderCropSession
-    let select: ([Int]) -> Void
-
-    func makeNSView(context: Context) -> Surface {
-        let view = Surface()
-        view.setAccessibilityElement(true)
-        view.setAccessibilityRole(.group)
-        view.setAccessibilityLabel("在原图上拖动，框住一列或一行漏掉的日文")
-        view.setAccessibilityIdentifier("crop-selection-surface")
-        return view
+    // Ignore edge contact and small rounding differences. A tiny selected strip
+    // inside a large existing frame still needs a review.
+    static func overlap(_ a: CGRect, _ b: CGRect) -> CGFloat {
+        let common = a.intersection(b)
+        guard !common.isNull else { return 0 }
+        return (common.width * common.height) / min(a.width * a.height, b.width * b.height)
     }
 
-    func updateNSView(_ view: Surface, context: Context) {
-        view.update(id: session.id, canvas: session.canvas, select: select)
+    func hasDuplicateBox(_ patch: ReaderCropPatch) -> Bool {
+        patches.contains { $0.id != patch.id && $0.box == patch.box }
     }
 
-    final class Surface: NSView {
-        override var isFlipped: Bool { true }
-        private var sessionID: UUID?
-        private var canvas = CGSize.zero
-        private var start: CGPoint?
-        private var end: CGPoint?
-        private var select: (([Int]) -> Void)?
-
-        func update(id: UUID, canvas: CGSize, select: @escaping ([Int]) -> Void) {
-            if sessionID != id { start = nil; end = nil; needsDisplay = true }
-            sessionID = id
-            self.canvas = canvas
-            self.select = select
-        }
-
-        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-        override func resetCursorRects() {
-            super.resetCursorRects()
-            addCursorRect(visibleRect, cursor: .crosshair)
-        }
-
-        override func mouseDown(with event: NSEvent) {
-            start = convert(event.locationInWindow, from: nil)
-            end = start
-            needsDisplay = true
-        }
-
-        override func mouseDragged(with event: NSEvent) {
-            end = convert(event.locationInWindow, from: nil)
-            needsDisplay = true
-        }
-
-        override func mouseUp(with event: NSEvent) {
-            let first = start
-            start = nil
-            end = nil
-            needsDisplay = true
-            guard let first, let box = ReaderCropSession.selection(from: first, to: convert(event.locationInWindow, from: nil),
-                                                                   displayed: bounds.size, canvas: canvas) else { return }
-            select?(box)
-        }
-
-        override func draw(_ dirtyRect: NSRect) {
-            guard let start, let end else { return }
-            let rect = CGRect(x: start.x, y: start.y, width: end.x - start.x, height: end.y - start.y).standardized
-            let path = NSBezierPath(rect: rect)
-            NSColor.controlAccentColor.withAlphaComponent(0.14).setFill()
-            path.fill()
-            NSColor.controlAccentColor.setStroke()
-            path.lineWidth = 2
-            path.stroke()
-        }
-    }
-}
-
-struct ReaderCropReviewView: View {
-    @ObservedObject var reader: Reader
-    @ObservedObject var workspace: ReaderWorkspaceState
-    @CropState private var translation = ""
-
-    var body: some View {
-        if let session = reader.cropSession {
-            let waiting = session.phase != .reviewing
-            let blocks = (reader.page?.blocks ?? []).enumerated().filter { !$0.element.keepsOriginal }
-            let target = blocks.first { $0.element.id == session.target }?.element
-            let canMerge = target.map { block in
-                !workspace.draft(for: ReaderDraftKey(cache: session.cache.path, blockID: block.id), block: block).changed
-            } ?? false
-            let eligible = !waiting && !session.outdated && !session.source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                && (session.placement == .new || canMerge)
-            VStack(alignment: .leading, spacing: 12) {
-                Text("圈选补识别").font(.headline)
-                cropPreview(session).frame(height: 96)
-                if session.phase == .recognizing {
-                    HStack { ProgressView().controlSize(.small); Text("正在识别选中的日文…") }
-                }
-                if let issue = session.issue { Text(issue).font(.caption).foregroundStyle(.orange).textSelection(.enabled) }
-                if session.phase != .recognizing {
-                    TextField("选区日文", text: Binding(get: { reader.cropSession?.source ?? "" },
-                                                     set: { reader.cropSession?.source = $0 }), axis: .vertical)
-                        .lineLimit(1...4).textFieldStyle(.roundedBorder).accessibilityIdentifier("crop-source")
-                    if !blocks.isEmpty {
-                        Picker("保存到", selection: Binding(get: { reader.cropSession?.target ?? "" }, set: { id in
-                            reader.cropSession?.target = id.isEmpty ? nil : id
-                            reader.cropSession?.placement = id.isEmpty ? .new : .prepend
-                            translation = ""
-                        })) {
-                            Text("新增对白").tag("")
-                            ForEach(blocks, id: \.element.id) { index, block in
-                                Text("对白 " + String(format: "%02d", index + 1) + "　" + String(block.source.prefix(18)))
-                                    .tag(block.id)
-                                    .help("文字框编号 " + block.id)
-                            }
-                        }.accessibilityIdentifier("crop-target")
-                    }
-                    if let target, session.placement != .new {
-                        Picker("拼接顺序", selection: Binding(get: { reader.cropSession?.placement ?? .prepend },
-                                                         set: { reader.cropSession?.placement = $0 })) {
-                            Text("加在原文前").tag(ReaderCropSession.Placement.prepend)
-                            Text("加在原文后").tag(ReaderCropSession.Placement.append)
-                        }.pickerStyle(.segmented)
-                        Text(session.placement == .prepend ? session.source + target.source : target.source + session.source)
-                            .font(.callout).textSelection(.enabled)
-                        if !target.translation.isEmpty {
-                            Text("已有译文　" + target.translation).font(.caption).textSelection(.enabled)
-                        }
-                        if !canMerge { Text("这条对白有未保存的修改，请先保存草稿或选其他对白。").font(.caption) }
-                    }
-                    TextField("完整中文译文（可选）", text: $translation, axis: .vertical)
-                        .textFieldStyle(.roundedBorder).lineLimit(1...4).accessibilityIdentifier("crop-translation")
-                    if translation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text("仅保存日文后，核对或重新翻译这条对白即可回填。")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                HStack {
-                    Button(session.outdated ? "关闭并重新载入" : "取消", action: reader.dismissCropReview).keyboardShortcut(.cancelAction)
-                        .disabled(session.phase == .applying)
-                    if !waiting && !session.outdated { Button("重选范围") { translation = ""; reader.reselectCrop() } }
-                    Spacer()
-                    if session.phase != .recognizing {
-                        Button("保存") { reader.applyCrop(translation: translation) }
-                            .disabled(!eligible).keyboardShortcut(.defaultAction).accessibilityIdentifier("crop-apply")
-                    }
-                }
-            }.padding(20).frame(width: 440)
-                .interactiveDismissDisabled(true)
-        }
+    func patchConflict(_ patch: ReaderCropPatch) -> Bool {
+        patches.contains { $0.id != patch.id && Self.overlap($0.box, patch.box) >= 0.20 }
     }
 
-    @ViewBuilder private func cropPreview(_ session: ReaderCropSession) -> some View {
-        if session.box.count == 4 {
-            GeometryReader { proxy in
-                let b = session.box
-                let w = CGFloat(b[2] - b[0]), h = CGFloat(b[3] - b[1])
-                let scale = min(proxy.size.width / w, proxy.size.height / h)
-                Image(nsImage: session.original).resizable()
-                    .frame(width: session.canvas.width * scale, height: session.canvas.height * scale)
-                    .offset(x: -CGFloat(b[0]) * scale, y: -CGFloat(b[1]) * scale)
-                    .frame(width: w * scale, height: h * scale, alignment: .topLeading).clipped()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    static func coveredBlocks(_ box: CGRect, blocks: [TextBlock]) -> [TextBlock] {
+        blocks.filter { block in block.cropSourceRects.contains { overlap(box, $0) >= 0.20 } }
+    }
+
+    static func needsSplit(_ box: CGRect, covered: [TextBlock]) -> Bool {
+        // Split an encompassing drag. A narrow strip grazing both neighbours
+        // should still be available for OCR and explicit overlap review.
+        let enclosed = covered.filter { block in
+            block.cropSourceRects.contains { part in
+                let inside = part.intersection(box)
+                return !inside.isNull && inside.width * inside.height >= 0.50 * part.width * part.height
             }
         }
+        if enclosed.count >= 2 { return true }
+        guard let single = enclosed.first else { return false }
+        let frame = single.cropSourceRects.reduce(CGRect.null) { $0.union($1) }
+        let breadth = single.vertical ? box.width : box.height
+        let previous = single.vertical ? frame.width : frame.height
+        return breadth >= previous * 2 && box.width * box.height >= frame.width * frame.height * 2
+    }
+
+    // Distances are measured in strip widths so the suggestions are independent
+    // of page resolution and viewport zoom. Keep genuinely close alternatives.
+    static func candidates(for box: CGRect, blocks: [TextBlock]) -> [ReaderCropCandidate] {
+        let thickness = min(box.width, box.height)
+        var ranked: [(score: CGFloat, candidate: ReaderCropCandidate)] = []
+        for block in blocks where !block.keepsOriginal {
+            var nearest: (CGFloat, Placement)?
+            for part in block.cropSourceRects {
+                let sharedY = min(box.maxY, part.maxY) - max(box.minY, part.minY)
+                let sharedX = min(box.maxX, part.maxX) - max(box.minX, part.minX)
+                let gap: CGFloat
+                let placement: Placement
+                if sharedY >= min(box.height, part.height) * 0.35 {
+                    gap = max(0, -sharedX)
+                    let before = block.vertical ? box.midX > part.midX : box.midX < part.midX
+                    placement = before ? .prepend : .append
+                } else if sharedX >= min(box.width, part.width) * 0.35 {
+                    gap = max(0, -sharedY)
+                    placement = box.midY < part.midY ? .prepend : .append
+                } else { continue }
+                let score = gap / thickness
+                if score <= 1.25, score < (nearest?.0 ?? .infinity) { nearest = (score, placement) }
+            }
+            if let (score, placement) = nearest {
+                ranked.append((score, ReaderCropCandidate(target: block.id, placement: placement)))
+            }
+        }
+        guard let best = ranked.map(\.score).min() else { return [] }
+        return ranked.filter { $0.score <= best + 0.65 }.map(\.candidate)
+    }
+
+    func preview(block: TextBlock, choosing id: UUID? = nil, candidate: ReaderCropCandidate? = nil) -> [ReaderCropFragment] {
+        var result = [ReaderCropFragment(text: block.source, added: false)]
+        for patch in patches {
+            let proposed = patch.id == id ? candidate : nil
+            guard (proposed?.target ?? patch.target) == block.id else { continue }
+            let added = ReaderCropFragment(text: patch.source.trimmingCharacters(in: .whitespacesAndNewlines), added: true)
+            if (proposed?.placement ?? patch.placement) == .prepend { result.insert(added, at: 0) }
+            else { result.append(added) }
+        }
+        return result
+    }
+
+    var selections: [[String: Any]] {
+        var rows: [[String: Any]] = []
+        var lastByTarget: [String: Int] = [:]
+        for patch in patches {
+            var row: [String: Any] = ["source": patch.source.trimmingCharacters(in: .whitespacesAndNewlines),
+                                      "placement": patch.placement.rawValue,
+                                      "box": [Int(patch.box.minX), Int(patch.box.minY), Int(patch.box.maxX), Int(patch.box.maxY)]]
+            if let target = patch.target { row["block_id"] = target }
+            lastByTarget[patch.translationKey] = rows.count
+            rows.append(row)
+        }
+        for (key, index) in lastByTarget {
+            if let text = translations[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                rows[index]["translation"] = text
+            }
+        }
+        return rows
     }
 }

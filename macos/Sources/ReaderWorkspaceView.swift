@@ -11,6 +11,7 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
     @AppStorage("reader.inspectorWidth") private var preferredInspectorWidth = 356.0
     @ViewState private var inspectorDrag: InspectorDrag?
     @ViewState private var showsChapterTypography = false
+    @ViewState private var cropZoom: ReaderCropZoom?
 
     private struct InspectorDrag {
         let initialWidth: CGFloat
@@ -26,6 +27,7 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
     }
 
     private var working: Bool { reader.busy || reader.preparingImage }
+    private var cropping: Bool { reader.cropSession != nil }
     private var pageNumber: String {
         guard let selected = reader.selected, let index = reader.files.firstIndex(of: selected) else { return "0 / 0" }
         return "\(index + 1) / \(reader.files.count)"
@@ -46,11 +48,6 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
         .sheet(isPresented: $reader.showConnectionSettings) { TranslationSettingsView(reader: reader).tint(ReaderPalette.accent) }
         .sheet(isPresented: $workspace.showsExportOptions) { ReaderExportOptionsView(reader: reader) }
         .sheet(isPresented: $showsChapterTypography) { ReaderChapterTypographyEditor(reader: reader) }
-        .sheet(isPresented: Binding(get: {
-            reader.cropSession.map { $0.phase != .selecting } ?? false
-        }, set: { if !$0, reader.cropSession?.phase == .reviewing { reader.cancelCrop() } })) {
-            ReaderCropReviewView(reader: reader, workspace: workspace)
-        }
         .task { if startsServices { reader.startup() } }
         .onReceive(reader.$page) { page in
             guard let page else { return }
@@ -59,6 +56,11 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
         .onChange(of: reader.selected) { _, _ in workspace.showsPages = false }
         .onChange(of: workspace.showsInspector) { _, isShown in
             if !isShown { inspectorDrag = nil }
+        }
+        .onChange(of: reader.cropSession?.id) { _, _ in
+            inspectorDrag = nil
+            cropZoom = nil
+            workspace.showsPages = false
         }
     }
 
@@ -76,22 +78,20 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
             VStack(spacing: 0) {
                 if let image = reader.image {
                     ReaderCanvasView(reader: reader, controller: imagePan, image: reader.cropSession?.original ?? image,
-                                     showsSelection: workspace.showsInspector, select: selectBlock)
+                                     showsSelection: workspace.showsInspector, cropZoom: cropZoom,
+                                     select: selectBlock, setCropZoom: setCropZoom)
                 } else {
                     welcome.frame(maxWidth: .infinity, maxHeight: .infinity)
                         .background(ReaderPalette.canvas)
                 }
                 Divider().overlay(ReaderPalette.separator)
-                if reader.cropSession?.phase == .selecting {
-                    HStack {
-                        Text("在原图上拖动，框住一列或一行漏掉的日文")
-                        Spacer()
-                        Button("取消圈选", action: reader.cancelCrop).keyboardShortcut(.cancelAction)
-                    }.font(.callout).padding(.horizontal, 12).padding(.vertical, 5)
+                if let session = reader.cropSession {
+                    cropControls(session)
+                } else {
+                    readingControls
                 }
-                readingControls
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            if workspace.showsInspector {
+            if workspace.showsInspector || cropping {
                 Rectangle().fill(inspectorDrag == nil ? ReaderPalette.separator : ReaderPalette.accent)
                     .frame(width: 1)
                     .frame(width: Self.inspectorDividerWidth)
@@ -115,8 +115,13 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
                             }
                         }
                     }
-                ReaderInspectorView(reader: reader, workspace: workspace)
-                    .frame(width: width)
+                Group {
+                    if cropping {
+                        ReaderCropReviewView(reader: reader, workspace: workspace)
+                    } else {
+                        ReaderInspectorView(reader: reader, workspace: workspace)
+                    }
+                }.frame(width: width)
             }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -124,12 +129,12 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
     @ToolbarContentBuilder private var readerToolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .navigation) {
             Button { reader.chooseFolder() } label: { Label("打开文件夹", systemImage: "folder") }
-                .disabled(reader.busy).accessibilityIdentifier("open-folder")
+                .disabled(reader.busy || cropping).accessibilityIdentifier("open-folder")
         }
         ToolbarItemGroup(placement: .primaryAction) {
             Button { workspace.showsProcessingSettings.toggle() } label: {
                 Label("处理设置", systemImage: "slider.horizontal.3")
-            }.disabled(reader.busy).accessibilityIdentifier("processing-settings")
+            }.disabled(reader.busy || cropping).accessibilityIdentifier("processing-settings")
                 .popover(isPresented: $workspace.showsProcessingSettings) {
                     ReaderProcessingSettingsView(reader: reader) {
                         workspace.showsProcessingSettings = false
@@ -138,24 +143,24 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
                 }
             Button { reader.enhanceChapter() } label: {
                 Label("整章超分", systemImage: "viewfinder").labelStyle(.titleAndIcon)
-            }.disabled(!reader.canEnhanceChapter).accessibilityIdentifier("enhance-chapter")
+            }.disabled(!reader.canEnhanceChapter || cropping).accessibilityIdentifier("enhance-chapter")
                 .help("按处理设置超分整个文件夹；前置增强关闭时使用 MetalFX。")
             Button { workspace.showsExportOptions = true } label: {
                 Label("导出漫画", systemImage: "square.and.arrow.up").labelStyle(.titleAndIcon)
-            }.disabled(!reader.canEnhanceChapter).accessibilityIdentifier("export-chapter")
+            }.disabled(!reader.canEnhanceChapter || cropping).accessibilityIdentifier("export-chapter")
                 .help("选择要导出的页面、文件夹名称和保存位置。")
         }
         translationToolbarItem
         ToolbarItem(placement: .primaryAction) {
             Menu {
-                Button("圈选补识别") { workspace.showsInspector = true; reader.beginCrop() }.disabled(!reader.canBeginCrop)
+                Button("圈选补识别", action: reader.beginCrop).disabled(!reader.canBeginCrop)
                 Button("只识别本页日文") { reader.run(operation: "ocr") }
                 Button("翻译整个文件夹") { reader.run(batch: true) }.disabled(!reader.engineReady)
                 Button("章节排版默认…") { showsChapterTypography = true }
                     .disabled(reader.selected == nil)
                     .accessibilityIdentifier("chapter-typography")
             } label: { Image(systemName: "ellipsis") }
-                .disabled(reader.selected == nil || working || reader.openingFolder)
+                .disabled(reader.selected == nil || working || reader.openingFolder || cropping)
                 .help("更多处理操作").accessibilityIdentifier("more-processing")
         }
     }
@@ -172,17 +177,58 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
 
     private var translationButton: some View {
         Group {
-            if working {
+            if working && !cropping {
                 Button { reader.cancel() } label: {
                     Label(reader.exportingChapter ? "停止导出" : "停止处理", systemImage: "stop.fill").frame(width: 102)
                 }.accessibilityIdentifier("stop-processing")
             } else {
                 Button { reader.run() } label: {
                     Label("识别并翻译", systemImage: "character.bubble").frame(width: 102)
-                }.disabled(reader.selected == nil || !reader.engineReady || reader.openingFolder)
+                }.disabled(reader.selected == nil || !reader.engineReady || reader.openingFolder || cropping)
                     .accessibilityIdentifier("translate-page")
             }
         }.labelStyle(.titleAndIcon).buttonStyle(ReaderToolbarPrimaryButtonStyle())
+    }
+
+    private func setCropZoom(_ mode: ReaderCropZoom.Mode) {
+        guard let session = reader.cropSession else { return }
+        cropZoom = ReaderCropZoom(session: session, mode: mode)
+    }
+
+    private func cropControls(_ session: ReaderCropSession) -> some View {
+        let mode = ReaderCropZoom.current(in: session, override: cropZoom).mode
+        let hint: String
+        if session.replacingID != nil {
+            hint = "重新框住要识别的文字"
+        } else if session.scope != nil {
+            hint = "拖动框出漏掉的一列 · 斜线标出已有对白框"
+        } else if session.patches.count > 1 {
+            hint = "单击琥珀色选区，可切换到对应卡片"
+        } else {
+            hint = "拖动框住漏掉的一列 · 细框是已有对白框"
+        }
+        return HStack(spacing: 8) {
+            Label("补字模式", systemImage: "viewfinder")
+                .fontWeight(.semibold)
+            Text(hint).foregroundStyle(ReaderPalette.secondary)
+                .lineLimit(1).help(hint)
+            Spacer(minLength: 4)
+            Menu {
+                Button("显示整页") { setCropZoom(.page) }
+                if session.scope != nil {
+                    Button("放大到选区") { setCropZoom(.scope) }
+                }
+                Divider()
+                ForEach([1.5, 2, 3, 4, 6, 8, 12], id: \.self) { zoom in
+                    Button("\(Int(zoom * 100))%") { setCropZoom(.custom(zoom)) }
+                }
+            } label: {
+                Text(mode.title)
+            }.frame(width: 105).accessibilityIdentifier("crop-zoom")
+                .help("滚动可移动画面，也可按住 Option 拖动")
+        }.font(.system(size: 11)).controlSize(.small)
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .background(ReaderPalette.bar)
     }
 
     private var readingControls: some View {
@@ -258,7 +304,9 @@ private struct ReaderCanvasView: View {
     @ObservedObject var controller: ImagePanController
     let image: NSImage
     let showsSelection: Bool
+    let cropZoom: ReaderCropZoom?
     let select: (String) -> Void
+    let setCropZoom: (ReaderCropZoom.Mode) -> Void
     @ViewState private var framePreview: FramePreview?
 
     private struct FramePreview {
@@ -270,30 +318,64 @@ private struct ReaderCanvasView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let layout = ReaderCanvasGeometry.layout(image: image.size, viewport: geometry.size, zoom: reader.zoom)
+            let session = reader.cropSession
+            let cropView = session.map {
+                ReaderCropZoom.current(in: $0, override: cropZoom)
+                    .viewport(session: $0, image: image.size, viewport: geometry.size)
+            }
+            let layout = cropView?.layout
+                ?? ReaderCanvasGeometry.layout(image: image.size, viewport: geometry.size, zoom: reader.zoom)
+            let imageFrame = CGRect(origin: layout.inset, size: layout.image)
             PannableImageScrollView(controller: controller, documentSize: layout.document, pageID: reader.selected,
-                                    isPanEnabled: reader.cropSession == nil) {
+                                    imageFrame: imageFrame, cropSessionID: session?.id, cropScrollRequest: cropView?.request) {
                 ZStack(alignment: .topLeading) {
-                    Color.clear.contentShape(Rectangle())
-                        .onTapGesture(count: 2, coordinateSpace: .local) { point in
-                            clearSelection(at: point, layout: layout)
-                        }
+                    if session == nil {
+                        Color.clear.contentShape(Rectangle())
+                            .onTapGesture(count: 2, coordinateSpace: .local) { point in
+                                clearSelection(at: point, layout: layout)
+                            }
+                    }
                     imageWithOverlays(size: layout.image)
                         .overlay {
-                            if let session = reader.cropSession, session.phase == .selecting {
-                                ReaderCropSelectionView(session: session, select: reader.previewCrop)
+                            if let session {
+                                ReaderCropCanvas(session: session, page: reader.page,
+                                                 select: reader.selectCrop, activate: reader.activateCrop)
                             }
                         }
                         .offset(x: layout.inset.x, y: layout.inset.y)
                 }.frame(width: layout.document.width, height: layout.document.height, alignment: .topLeading)
                     .contentShape(Rectangle())
-                    .help("放大后按住鼠标左键拖动图片；单击文字框定位对白，双击空白处取消选中。")
+                    .help(session == nil
+                          ? "放大后按住鼠标左键拖动图片；单击文字框定位对白，双击空白处取消选中。"
+                          : "拖动框选，单击琥珀色选区切换。滚动或按住 Option 拖动可移动画面。")
             }.onChange(of: reader.zoom) { _, _ in controller.endDrag(); framePreview = nil }
                 .onChange(of: reader.frameEditIdentity) { _, _ in framePreview = nil }
                 .onChange(of: reader.displayMode) { _, _ in framePreview = nil }
                 .onChange(of: reader.cropSession?.id) { _, _ in framePreview = nil }
+                .overlay(alignment: .topLeading) {
+                    if let session, session.scope != nil {
+                        cropScopeControls(mode: ReaderCropZoom.current(in: session, override: cropZoom).mode)
+                            .padding(12)
+                    }
+                }
         }.background(ReaderPalette.canvas).accessibilityElement(children: .contain)
             .accessibilityIdentifier("reader-canvas")
+    }
+
+    private func cropScopeControls(mode: ReaderCropZoom.Mode) -> some View {
+        HStack(spacing: 8) {
+            Button(mode == .page ? "放大到选区" : "显示整页") {
+                setCropZoom(mode == .page ? .scope : .page)
+            }.buttonStyle(ReaderControlButtonStyle())
+                .accessibilityIdentifier(mode == .page ? "crop-focus-scope" : "crop-show-page")
+            if mode == .scope {
+                Text("已放大到你圈的范围")
+                    .foregroundStyle(ReaderPalette.secondary)
+                    .padding(.horizontal, 9).padding(.vertical, 5)
+                    .background(ReaderPalette.bar, in: Capsule())
+                    .allowsHitTesting(false)
+            }
+        }.font(.system(size: 11))
     }
 
     private func clearSelection(at point: CGPoint, layout: ReaderCanvasGeometry.Layout) {
@@ -419,7 +501,7 @@ private struct ReaderStatusView: View {
     @ViewState private var showsExportOmissions = false
 
     private var layoutNotice: String? {
-        guard reader.displayMode == 2, reader.page != nil else { return nil }
+        guard reader.cropSession == nil, reader.displayMode == 2, reader.page != nil else { return nil }
         if let error = reader.readingLayoutError { return error }
         if reader.readingRegions == nil { return "正在整理中文排版…" }
         var notes: [String] = []
@@ -470,7 +552,7 @@ private struct ReaderStatusView: View {
                 }
                 Spacer(minLength: 8)
                 Button("本页诊断") { showsDiagnostics.toggle() }
-                    .buttonStyle(.link).disabled(reader.selected == nil)
+                    .buttonStyle(.link).disabled(reader.selected == nil || reader.cropSession != nil)
                     .accessibilityIdentifier("page-diagnostics")
                     .popover(isPresented: $showsDiagnostics, arrowEdge: .bottom) {
                         ReaderDiagnosticsView(reader: reader) { id in
