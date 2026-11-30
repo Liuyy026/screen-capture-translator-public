@@ -1,6 +1,6 @@
 # Koma 的 Rust 核心（macOS）
 
-本目录实现 Koma macOS 版的 Rust 核心。迁移时完成了 35 页效果与显示性能对照及真实窗口流程验收。目标职责与验收标准见 [迁移记录](../docs/architecture/rust-core-migration.md)。Python 模型进程仅运行检测、OCR 和背景修补模型。
+本目录实现 Koma macOS 版的 Rust 核心。迁移时完成了 35 页效果与显示性能对照及真实窗口流程验收。目标职责与验收标准见 [迁移记录](../docs/architecture/rust-core-migration.md)。Python 模型进程仅运行检测、OCR 和背景修补模型。 [源码分层与目录](../docs/architecture/layering.md)
 
 ## 本地开发
 
@@ -31,7 +31,7 @@ python3 tools/core/cargo.py build
 - Python 模型延迟加载并在同一进程内复用，不自动下载模型，不保留任务/翻译缓存。
 - 输出路径必须位于任务目录，禁止覆盖已有数组；原图和原始译文不是输出目标。
 
-`model-health` 可验证握手和退出，`model-run` 用于批量验证真实模型输入输出。完整 `display` 流程经由 `model_images.rs` 交换受限原始数组，Python 只处理模型输入/输出。
+`model-health` 可验证握手和退出，`model-run` 用于批量验证真实模型输入输出。完整 `display` 流程经由 `core/src/models/images.rs` 交换受限原始数组，Python 只处理模型输入/输出。
 
 `image-probe` 检查原生解码像素，`panel-probe` 和 `structure-probe` 运行 Rust 分镜、对话分组、阅读顺序和译文同步。输入缓存只读，结果输出到标准输出。`structure-probe --mode build` 强制重建，`--mode sync` 仅同步译文，默认 `ensure` 保留缓存失效规则。
 
@@ -76,7 +76,7 @@ Rust 串行调度跨页处理任务；显示请求单独限流，共用延迟启
 
 `verify_runtime.py --output <new-directory>` 自动生成两页素材，验证真实常驻服务的队列、取消、崩溃恢复、手改保护和缓存隔离；故障测试使用模拟推理与回环 HTTP，不运行真实 OCR 或修补模型。
 
-`macos/scripts/build.sh` 生成 `macos/dist/Koma.app`，标识为 `local.koma.reader.rust`。默认数据位于 `~/Library/Application Support/KomaReaderRust`，首次配置只读迁移旧版 `KomaReader` 配置到独立副本，不访问钥匙串。`NativeCoreService.swift` 持有 Rust 服务的管道，持续读取并匹配请求编号；Swift 保留界面和排版。本地 Ollama 启停由 Rust 的 `local_engine.rs` 管理：仅在调用方允许启动、无密钥且使用既定本地地址时启动指定安装文件；已运行的外部服务由原进程继续提供，Koma 通过服务接口卸载指定模型。取消未完成的启动或退出时清理自有进程组及 runner。`serve --ollama <executable>` 提供安装文件，默认不启动任何服务。
+`macos/scripts/build.sh` 生成 `macos/dist/Koma.app`，标识为 `local.koma.reader.rust`。默认数据位于 `~/Library/Application Support/KomaReaderRust`，首次配置只读迁移旧版 `KomaReader` 配置到独立副本，不访问钥匙串。`macos/Sources/Core/NativeCoreService.swift` 持有 Rust 服务的管道，持续读取并匹配请求编号；Swift 保留界面和排版。本地 Ollama 启停由 Rust 的 `core/src/translate/local_engine.rs` 管理：仅在调用方允许启动、无密钥且使用既定本地地址时启动指定安装文件；已运行的外部服务由原进程继续提供，Koma 通过服务接口卸载指定模型。取消未完成的启动或退出时清理自有进程组及 runner。`serve --ollama <executable>` 提供安装文件，默认不启动任何服务。
 
 ## 普通翻译与 OCR 区域分类
 

@@ -101,4 +101,4 @@
 | 修改译文后正确替换、换页不串页 | `flow/flow.json` 的 6 组真实 Reader / ContentView 流程检查通过 |
 | oMLX 地址、Key 本地固定 | 本机 `config.json` 存在，oMLX 地址/Key/模型均已保存，权限 `0600`；配置持久化测试通过，当前读取路径不使用钥匙串 |
 
-阅读流程检查源代码为 历史验收程序 `ReaderFlowReview.swift`。使用 `-D KOMA_REVIEW_HARNESS -parse-as-library`，与 `macos/Sources/*.swift` 一起编译为单独的 AppKit 应用包，通过 `open -n <检查应用.app> --args <仓库绝对路径> <35页图片目录> <独立输出目录>` 启动。正常应用没有定义该标记，入口和默认配置路径不变。
+阅读流程检查源代码为 历史验收程序 `ReaderFlowReview.swift`。使用 `-D KOMA_REVIEW_HARNESS -parse-as-library`，与当时的全部应用 Swift 源文件（现位于 `macos/Sources/**/*.swift`）一起编译为单独的 AppKit 应用包，通过 `open -n <检查应用.app> --args <仓库绝对路径> <35页图片目录> <独立输出目录>` 启动。正常应用没有定义该标记，入口和默认配置路径不变。

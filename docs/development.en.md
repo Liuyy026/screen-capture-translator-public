@@ -1,6 +1,6 @@
 # Mac development and validation
 
-Run commands from the repository root after installing the Python model environment and native OpenCV. [First-time setup](../macos/README.en.md)
+Run commands from the repository root after installing the Python model environment and native OpenCV. [First-time setup](../macos/README.en.md) · [Source layout and dependency rules](architecture/layering.md)
 
 ## Regression checks
 

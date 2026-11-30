@@ -65,11 +65,11 @@ Python 模型进程不得调用旧的分镜、几何、清字、翻译请求或�
 - 完整离线绘制：使用同一套 Swift `ReadingLayout` / `ReadingOverlayView` 绘制 Rust 输出。35 张最终图片与稳定版逐像素相同，布局审计 JSON 相同；259 个原始块中 244 段译文显示，现有有效译文漏排、字形越界、文字丢失均为零。所有原图与原始缓存哈希保持不变。目视复核第 13、15 页的旁白、长句及异形气泡，没有出现相对稳定版的回退。
 - 旧版 15 项阅读显示行为断言已改由 Rust CLI 执行并通过，包含不完整译文抑制整组、旧区域冲突、画面保护、错误尺寸/重复 ID 拒绝、输入只读等；无跳过项。验证传输适配只存在于测试脚本，不属于产品后端。
 - 翻译服务与协议：536 项响应/占位符/回声/质量提示/手改保护对照、394 项服务与提示词对照一致；含 35 页视觉提示词和从旧普通翻译流程实际捕获的提示词。7 项旧 HTTP 行为测试通过，覆盖只读模型列表、认证、远程模型过滤、错误内容与密钥脱敏、拒绝重定向、截断响应及 CLI。全部使用本地模拟服务，没有重新运行语言模型。无效 JSON 的语法错误统一为“模型未返回有效 JSON”，不保留 Python 解析器的位置诊断；其他已测错误语义保持一致。
-- OCR 后区域分类：`overlay.rs` 已替代旧 `backend/overlay.py` 的候选区域、片段合并、局部填充、短语气词与缓存签名规则。35 页首次重建/缓存命中/无图/清空机器译文的 140 次对照，加既有形状与异常 OCR 框案例，共 176 次严格 JSON 对照通过。旧 10 项行为测试中 9 项通过，1 项 Windows 专属样本缺失而跳过。保留整数与浮点坐标类型，避免下游对白结构签名产生无效变化。
-- 普通翻译完整批处理：`translate_pipeline.rs` 负责模型/接口/翻译单位变化时的失效、保留手改、对白或文字块批处理、按编号重试、逐批保存、质量提示和失败恢复；实际 HTTP 由 Rust 发送。35 页分别以文字块/完整对白翻译并复用缓存，连同缺句、重复编号、原文回声、异常长度、服务错误、模型/接口/单位切换等，共 209 组差分场景、385 次模拟翻译请求通过。对照包括最终页面、每次保存快照、完整请求、进度和去除计时值后的安全指标。原图、原始译文及测试输入副本哈希不变。
+- OCR 后区域分类：`core/src/page/layout/overlay.rs` 已替代旧 `backend/overlay.py` 的候选区域、片段合并、局部填充、短语气词与缓存签名规则。35 页首次重建/缓存命中/无图/清空机器译文的 140 次对照，加既有形状与异常 OCR 框案例，共 176 次严格 JSON 对照通过。旧 10 项行为测试中 9 项通过，1 项 Windows 专属样本缺失而跳过。保留整数与浮点坐标类型，避免下游对白结构签名产生无效变化。
+- 普通翻译完整批处理：`core/src/translate/pipeline.rs` 负责模型/接口/翻译单位变化时的失效、保留手改、对白或文字块批处理、按编号重试、逐批保存、质量提示和失败恢复；实际 HTTP 由 Rust 发送。35 页分别以文字块/完整对白翻译并复用缓存，连同缺句、重复编号、原文回声、异常长度、服务错误、模型/接口/单位切换等，共 209 组差分场景、385 次模拟翻译请求通过。对照包括最终页面、每次保存快照、完整请求、进度和去除计时值后的安全指标。原图、原始译文及测试输入副本哈希不变。
 - 原子保存使用同目录临时文件与替换，文件权限为 0600；CLI 已验证逐批结果、进度和指标写入。4 项 Rust 单元测试通过，包括替换后内容/权限/临时文件清理以及模型超时旧响应隔离。
-- 视觉图片输入：`vision_image.rs` 以 Rust 实现旧 Pillow RGB 缩略图的 Lanczos 系数、定点取整和整数预缩小；`vision_decode.rs` 处理颜色模式与 EXIF 方向。OpenCV 原生构建补齐 TIFF；一个小型 C ABI 桥只暴露现有 libjpeg 的 CMYK 原始采样，颜色转换仍由 Rust 完成。35 页及 56 个大图/极窄图/PNG/JPEG/WebP/BMP/TIFF/EXIF 八方向/CMYK/调色板/透明/16 位及浮点灰度案例的最终 JPEG 字节全部相同。没有把图片编码留在 Python。Pillow 派生缩放规则的许可已保存在 `core/LICENSES/Pillow.txt`。
-- 完整视觉翻译：`vision_pipeline.rs` 实现独立视觉缓存初始化、配置变化失效、8 块分批、整页图片上下文、Han 共用词回声提示、OCR 修正建议、原文不自动替换、失败移除旧建议、50 条运行记录上限及逐批原子保存。35 页首次处理和缓存复用，加异常回复、模型/接口/原文变化等共 100 组场景通过；另有 3 次缓存初始化检查，合计 103 次原生调用、117 次模拟生成请求。完整 HTTP 请求（含 JPEG 与提示词）、最终页、每次保存快照和除时间值外的指标均与旧版一致。CLI `translate --vision` 已验证独立输出和手工译文保护。
+- 视觉图片输入：`core/src/image/vision_input.rs` 以 Rust 实现旧 Pillow RGB 缩略图的 Lanczos 系数、定点取整和整数预缩小；`core/src/image/decode.rs` 处理颜色模式与 EXIF 方向。OpenCV 原生构建补齐 TIFF；一个小型 C ABI 桥只暴露现有 libjpeg 的 CMYK 原始采样，颜色转换仍由 Rust 完成。35 页及 56 个大图/极窄图/PNG/JPEG/WebP/BMP/TIFF/EXIF 八方向/CMYK/调色板/透明/16 位及浮点灰度案例的最终 JPEG 字节全部相同。没有把图片编码留在 Python。Pillow 派生缩放规则的许可已保存在 `core/LICENSES/Pillow.txt`。
+- 完整视觉翻译：`core/src/translate/vision.rs` 实现独立视觉缓存初始化、配置变化失效、8 块分批、整页图片上下文、Han 共用词回声提示、OCR 修正建议、原文不自动替换、失败移除旧建议、50 条运行记录上限及逐批原子保存。35 页首次处理和缓存复用，加异常回复、模型/接口/原文变化等共 100 组场景通过；另有 3 次缓存初始化检查，合计 103 次原生调用、117 次模拟生成请求。完整 HTTP 请求（含 JPEG 与提示词）、最终页、每次保存快照和除时间值外的指标均与旧版一致。CLI `translate --vision` 已验证独立输出和手工译文保护。
 - 图片兼容修复后，15 项阅读显示行为测试再次通过；新增损坏 JPEG 的 C 边界错误返回及截断 EXIF 元数据边界测试。仍未对真实语言模型重新生成译文，因此这些结果证明输入/协议/持久化一致，不是新一轮模型质量评测。
 
 当前私有证据：`background-fallback-render-01/report.json`、`background-model-render-01/report.json`、`native-display-01/report.json`、`native-rendered-01/report.json`、`native-reader-behavior-01/report.json`，均位于 `.runtime/rust-migration/`。
@@ -80,11 +80,11 @@ Python 模型进程不得调用旧的分镜、几何、清字、翻译请求或�
 
 ## 实现定位
 
-- 原生几何在 `core/src/geometry.rs`，图像辅助操作在 `raster.rs`，清字计划在 `background.rs`。
-- 完整显示区域装配在 `reading.rs`，网点修补在 `texture.rs`，模型图像交换在 `model_images.rs`；持久显示缓存位于 `display_cache.rs`，常驻任务服务在 `runtime.rs` / `server.rs`。
-- OCR 后区域分类在 `overlay.rs`；服务、提示词与普通翻译流程分别在 `service.rs`、`translation.rs`、`translate_pipeline.rs`，原子保存位于 `persistence.rs`。
-- 视觉图像编码位于 `vision_decode.rs` / `vision_image.rs`，视觉翻译与缓存初始化在 `vision_pipeline.rs`。
-- 候选应用通过 `NativeCoreService.swift` 接入；控制器、真实窗口与正式入口的验收分别独立进行，没有以开发 probe 代替应用接入。
+- 原生几何在 `core/src/page/mask/geometry.rs`，图像辅助操作在 `core/src/image/raster.rs`，清字计划在 `core/src/page/inpaint/background.rs`。
+- 完整显示区域装配在 `core/src/page/inpaint/reading.rs`，网点修补在 `core/src/page/inpaint/texture.rs`，模型图像交换在 `core/src/models/images.rs`；持久显示缓存位于 `core/src/runtime/display_cache.rs`，常驻任务服务在 `runtime.rs` / `server.rs`。
+- OCR 后区域分类在 `core/src/page/layout/overlay.rs`；服务、提示词与普通翻译流程分别在 `core/src/translate/client.rs`、`core/src/translate/protocol.rs`、`core/src/translate/pipeline.rs`，原子保存位于 `core/src/store/persistence.rs`。
+- 视觉图像编码位于 `core/src/image/decode.rs` / `core/src/image/vision_input.rs`，视觉翻译与缓存初始化在 `core/src/translate/vision.rs`。
+- 候选应用通过 `macos/Sources/Core/NativeCoreService.swift` 接入；控制器、真实窗口与正式入口的验收分别独立进行，没有以开发 probe 代替应用接入。
 
 ## 常驻服务验证
 
@@ -96,7 +96,7 @@ Python 模型进程不得调用旧的分镜、几何、清字、翻译请求或�
 
 ## 候选应用接入进度
 
-- `NativeCoreService.swift` 用独立 Rust 子进程持有请求通道，取消等待 Rust 终态确认。Swift 6 严格并发模式编译通过；传输测试验证 20 个并发请求、300 万汉字大回复、取消、错误恢复、EOF 和实际 35 页 Rust 队列。发现并修复 Foundation 管道读可能等满请求长度的问题，改为 POSIX 分段读取。
+- `macos/Sources/Core/NativeCoreService.swift` 用独立 Rust 子进程持有请求通道，取消等待 Rust 终态确认。Swift 6 严格并发模式编译通过；传输测试验证 20 个并发请求、300 万汉字大回复、取消、错误恢复、EOF 和实际 35 页 Rust 队列。发现并修复 Foundation 管道读可能等满请求长度的问题，改为 POSIX 分段读取。
 - 阅读器页面加载、缓存编辑、跨页队列、单句重试、模型列表 HTTP 和完整显示生成已改用常驻服务；原有 Python 业务 worker 不再从 Reader/ReadingOverlayService 调用。Swift 排版与绘制实现保留。
 - 候选应用名称/标识/缓存/配置独立，默认使用 `KomaReaderRust` 数据目录。稳定配置只读迁移到候选副本，无钥匙串读取；正常构建不会覆盖或停止稳定应用。
 - `candidate-build-02.log` 显示候选应用编译和签名完成；`swift-transport-02.log` 传输测试通过。`runtime-02/report.json` 再次验证常驻服务，并补测显示占位词提示不修改缓存字节。

@@ -14,7 +14,7 @@
 - `runtime.rs`：增强页缓存放 `pages/enhanced-v1/<identity>/[vision-v1/]`，增强图放同一候选数据目录下 `super-resolution-v1/<identity>/effective.png`。不从稳定/原图缓存迁移手改内容。增强普通 OCR 到视觉模式仅从对应增强普通缓存准备。
 - `server.rs`：新增 `sr_capabilities`；`load_page` 与 `process` 可带 `super_resolution`；加载响应额外含 `original_image`、`effective_image`。OCR、视觉/普通翻译和清字均使用有效图；事件中的文件身份仍是原图。
 - Swift：前置增强引擎、目标、长边/高度和预设选择；文件列表和 selected 保持原始路径，显示/清字使用 effective image。设置切换取消旧任务，并用请求 generation 拒收旧进度、页面、图像和清字结果。停止按钮覆盖打开页时的增强与处理任务。取消后始终释放 busy/task 所有权，旧请求不会自动重新启动增强。
-- `models.rs`：模型 Python 禁止生成共享依赖目录的 bytecode。
+- `core/src/models/worker.rs`：模型 Python 禁止生成共享依赖目录的 bytecode。
 - 构建脚本新增可选 `KOMA_APP_ID` 与 `KOMA_CACHE_NAMESPACE`，默认行为保留。验证 bundle 为 `local.koma.reader.rust.metalfx-test`，缓存域 `KomaReaderRustMetalFXTest`。未安装、覆盖或启动稳定应用；未调用共享 oMLX/Ollama 服务。
 
 ## Real-CUGAN 合入接口
@@ -88,6 +88,6 @@ PYTHONDONTWRITEBYTECODE=1 python3 "$HISTORICAL_CORE_TOOLS/run_sr_review.py" --fl
 PYTHONDONTWRITEBYTECODE=1 python3 "$HISTORICAL_CORE_TOOLS/verify_reader_state.py" --manifest .runtime/rust-migration/pages.json --assets "${KOMA_READER_ASSETS_DIR:?请设为主项目的本地阅读器资产目录}" --output .runtime/super-resolution/reader-state-recheck
 ```
 
-manifest 为本副本 `.runtime/rust-migration/pages.json` 的只读内容副本；assets 参数来自主项目，测试自行复制到独立输出，不修改主项目。Swift 新测试编译方式同现有 harness：`-D KOMA_REVIEW_HARNESS macos/Sources/*.swift macos/tests/SuperResolutionReaderTests.swift`，链接 SwiftUI/AppKit/CryptoKit/Security，参数为副本根、独立输出目录、两张人工720图片。
+manifest 为本副本 `.runtime/rust-migration/pages.json` 的只读内容副本；assets 参数来自主项目，测试自行复制到独立输出，不修改主项目。当时的 Swift 测试使用 `-D KOMA_REVIEW_HARNESS` 编译全部应用 Swift 源文件（现位于 `macos/Sources/**/*.swift`）和 `macos/tests/SuperResolutionReaderTests.swift`，链接 SwiftUI/AppKit/CryptoKit/Security，参数为副本根、独立输出目录、两张人工720图片。
 
 Apple API依据：<https://developer.apple.com/documentation/metalfx/mtlfxspatialscalerdescriptor>、<https://developer.apple.com/documentation/metalfx/mtlfxspatialscaler>。系统框架能力和预设限制以实际设备检查为准。

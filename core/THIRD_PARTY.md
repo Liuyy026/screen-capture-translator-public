@@ -1,6 +1,6 @@
 # Third-party notices
 
-`src/vision_image.rs` reimplements the RGB thumbnail resampling and reduction
+`src/image/vision_input.rs` reimplements the RGB thumbnail resampling and reduction
 rules of Pillow 12.3.0, retaining its Lanczos coefficient, fixed-point and integer
 reduction behavior. The implementation runs as native Rust; it does not link to
 or invoke Pillow at runtime.

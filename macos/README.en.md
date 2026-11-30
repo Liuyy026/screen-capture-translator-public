@@ -142,6 +142,6 @@ After preparing native dependencies, run the Rust unit tests with `python3 tools
 
 The November 8, 2026 migration validation covered 35 real OCR pages, pixel-identical rendering of 244 existing translations, simulated translation, controller and window flows, restart cache reuse and application startup. See the [root results](../README.en.md), [full report](../docs/architecture/rust-core-validation.md) and [core tools](../core/README.md).
 
-With the local test files in place, `macos/.venv/bin/python scripts/check_regressions.py --local --native --swift` runs the shared backend, macOS Python, native differential and Swift regression suites. See the [development guide](../docs/development.en.md) for the files each option requires. Historical corpus, model and screenshot acceptance scripts have been removed; their results remain historical evidence.
+With the local test files in place, `macos/.venv/bin/python scripts/check_regressions.py --local --native --swift` runs the shared backend, macOS Python, native differential and Swift regression suites. See the [development guide](../docs/development.en.md) for the files each option requires. Historical corpus, model and screenshot acceptance scripts have been removed; their results remain historical evidence. [Source layout and dependency rules](../docs/architecture/layering.md)
 
 The [November 7 vision report](../docs/records/macos-vision-1209806-2026-11-07.md) covers the older Python implementation with Keychain and white overlays.

@@ -70,7 +70,7 @@ GB/MB 使用十进制字节。达到上限不清理；超过时按最近使用�
 
 当前两组文本样本共 56 个记录，中位大小分别约 34 KB 和 47 KB，500 MB 约可容纳上万页，适合作为译文缓存默认值；视觉记录、对白数量和多版本会影响实际容量。
 
-实现：`core/src/cache_policy.rs` 协调统一锁和调度，`core/src/translation_cache.rs` 负责独立的识别/译文额度。`cache_status` 顶层仍返回图片额度与清理报告，`translations` 返回译文额度、过期天数、保护规则与独立清理报告；原图和手改不参与删除。
+实现：`core/src/store/cache_policy.rs` 协调统一锁和调度，`core/src/store/translation_cache.rs` 负责独立的识别/译文额度。`cache_status` 顶层仍返回图片额度与清理报告，`translations` 返回译文额度、过期天数、保护规则与独立清理报告；原图和手改不参与删除。
 
 历史缓存策略验收输出曾保存在 `.runtime/super-resolution/cache-policy-review/`：
 

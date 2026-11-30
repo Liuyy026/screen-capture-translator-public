@@ -114,7 +114,7 @@ Koma 按原图文件内容的 SHA-256 查找页面缓存，普通翻译和视觉
 
 ## 开发、数据与验证
 
-Swift 的 `NativeCoreService.swift` 通过 JSONL 管道连接 `core/target/release/koma-core serve`。Rust 负责队列、缓存、翻译请求、页面分析及背景合成；`core/python/model_worker.py` 仅运行 CTD/Manga OCR/LaMa 推理；Swift 保留排版与绘制。历史差分检查从固定的 Git 提交读取旧 Python 实现，应用构建和运行只使用本仓 Mac 源码。
+Swift 的 `macos/Sources/Core/NativeCoreService.swift` 通过 JSONL 管道连接 `core/target/release/koma-core serve`。Rust 负责队列、缓存、翻译请求、页面分析及背景合成；`core/python/model_worker.py` 仅运行 CTD/Manga OCR/LaMa 推理；Swift 保留排版与绘制。历史差分检查从固定的 Git 提交读取旧 Python 实现，应用构建和运行只使用本仓 Mac 源码。
 
 | 路径 | 用途 |
 | --- | --- |
@@ -168,7 +168,7 @@ macos/.venv/bin/python scripts/check_regressions.py
 
 ```sh
 mkdir -p macos/.build
-xcrun swiftc -parse-as-library macos/Sources/TranslationLocalConfig.swift macos/tests/ConnectionConfigTests.swift -o macos/.build/connection-config-tests
+xcrun swiftc -parse-as-library macos/Sources/Core/TranslationLocalConfig.swift macos/tests/ConnectionConfigTests.swift -o macos/.build/connection-config-tests
 macos/.build/connection-config-tests
 ```
 
@@ -188,7 +188,7 @@ macos/.build/connection-config-tests
 
 视觉结果保存到 `~/Library/Application Support/KomaReaderRust/pages/vision-v1/`，普通结果仍在 `pages/`。两种模式单独保存编辑；首次建立视觉结果时，可复用普通模式已有 OCR 和手动译文，后续修改不自动跨模式同步。图片长边最多 1775 像素；当前仍依赖 OCR 找框，漏检文字、拟声词不会自动补框。视觉模式不保证比普通翻译更准确，也不保证模型不会拒译。
 
-视觉翻译实现位于 `core/src/vision_pipeline.rs`、`vision_image.rs` 和 `vision_decode.rs`，由 Rust 完成请求、编码及保存。[早期真实模型试用记录](../docs/records/macos-vision-1209806-2026-11-07.md)保留当时的 Python/钥匙串/白底方案，不代表当前实现。Rust 迁移使用确定的模拟回复做流程对照，没有重新进行真实语言模型质量评测。
+视觉翻译实现位于 `core/src/translate/vision.rs`、`core/src/image/vision_input.rs` 和 `core/src/image/decode.rs`，由 Rust 完成请求、编码及保存。[早期真实模型试用记录](../docs/records/macos-vision-1209806-2026-11-07.md)保留当时的 Python/钥匙串/白底方案，不代表当前实现。Rust 迁移使用确定的模拟回复做流程对照，没有重新进行真实语言模型质量评测。
 
 ## 中文气泡排版
 
@@ -210,9 +210,9 @@ python3 macos/scripts/setup_reading_model.py
 
 旧缓存中的白色矩形不会直接作为回退覆盖；打开页面时重新检查背景和文字范围。译文不完整、排版空间不足或背景不可靠时保留原图，底部状态区提示译文暂未覆盖，可在右侧对白栏阅读完整译文。此项改善显示，不自动修正 OCR 或翻译语义，也不保证手写字、复杂背景、漏检文字和所有异形气泡都能覆盖。
 
-显示分析入口为 `core/src/reading.rs`，几何、清字、合成分别位于 `geometry.rs`、`background.rs` 和 `texture.rs`；Swift 使用 `ReadingLayout.swift` / `ReadingOverlayView.swift` 排版绘制。历史基线中的 Python 排版代码提供对照行为，原生回归通过实际 Rust CLI 复用其合成输入断言。
+显示分析入口为 `core/src/page/inpaint/reading.rs`，几何、清字、合成分别位于 `core/src/page/mask/geometry.rs`、`core/src/page/inpaint/background.rs` 和 `core/src/page/inpaint/texture.rs`；Swift 使用 `macos/Sources/Domain/ReadingLayout.swift` / `macos/Sources/Features/Workspace/ReadingOverlayView.swift` 排版绘制。历史基线中的 Python 排版代码提供对照行为，原生回归通过实际 Rust CLI 复用其合成输入断言。
 
-已有本地测试文件时，可通过 `macos/.venv/bin/python scripts/check_regressions.py --local --native --swift` 运行共用、macOS Python、Rust 差分和 Swift 回归。各选项所需的用例见 [开发说明](../docs/development.md)。历史章节、模型与截图验收脚本已精简，旧结果保留在历史记录中。
+已有本地测试文件时，可通过 `macos/.venv/bin/python scripts/check_regressions.py --local --native --swift` 运行共用、macOS Python、Rust 差分和 Swift 回归。各选项所需的用例见 [开发说明](../docs/development.md)。历史章节、模型与截图验收脚本已精简，旧结果保留在历史记录中。 [源码分层与目录](../docs/architecture/layering.md)
 
 翻译后，Koma 会保留模型供下一页复用。切换翻译模型或服务时，会向原服务请求卸载本次会话用过的旧模型。关闭最后一个阅读窗口或退出 Koma 时，会释放本次会话仍在使用的翻译模型。只想腾出内存时，在「处理设置」点击「释放当前模型」即可；所选模型会保留，下次需要翻译时自动加载。这个按钮也可用于释放旧版 Koma 留下的当前模型。
 

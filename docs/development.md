@@ -1,6 +1,6 @@
 # Mac 开发与验证
 
-从仓库根目录运行下列命令。首次构建请先准备 Python 模型环境及原生 OpenCV。[安装与运行](../macos/README.md)
+从仓库根目录运行下列命令。首次构建请先准备 Python 模型环境及原生 OpenCV。[安装与运行](../macos/README.md) [源码分层与目录](architecture/layering.md)
 
 ## 日常回归
 
