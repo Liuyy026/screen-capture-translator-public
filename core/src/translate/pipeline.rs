@@ -485,6 +485,7 @@ async fn translate_with_concurrency(
         }
         let (BatchRequest { ids, sources, glossary, .. }, response, elapsed) =
             requests.next().await.expect("each batch was submitted")?;
+        let apply_started = Instant::now();
         let dialogue = dialogue_index.map(|i| page["dialogues"][i].clone());
         let members: Vec<_> = if dialogue.is_some() {
             indices.iter().map(|&i| page["blocks"][i].clone()).collect()
@@ -609,7 +610,7 @@ async fn translate_with_concurrency(
                 record_failure(&mut page["blocks"][i], &event["error"]);
             }
         }
-        event["wall_seconds"] = json!(elapsed.as_secs_f64());
+        event["wall_seconds"] = json!((elapsed + apply_started.elapsed()).as_secs_f64());
         observer.metrics(&event)?;
         save_results(page, options.image, observer)?;
     }
