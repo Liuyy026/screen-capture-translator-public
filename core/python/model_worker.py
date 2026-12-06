@@ -6,16 +6,48 @@ loads installed weights only and never contacts a translation endpoint.
 """
 import argparse
 import contextlib
+import errno
 import gc
 import json
 import math
 import os
 from pathlib import Path
+import stat
 import sys
+import traceback
 import unicodedata
 
 PROTOCOL = 1
 MAX_ARRAY_BYTES = 128 * 1024 * 1024
+ERROR_SUMMARIES = {
+    'MISSING_WEIGHTS': 'The installed model weights are missing.',
+    'INVALID_IMAGE': 'The input image is invalid.',
+    'ARRAY_LIMIT_EXCEEDED': 'The image array exceeds the size limit.',
+    'OUT_OF_MEMORY': 'There is not enough memory for model inference.',
+    'PROTOCOL_ERROR': 'The model worker request is invalid.',
+    'INFERENCE_FAILED': 'Model inference failed.',
+}
+
+
+class WorkerError(ValueError):
+    def __init__(self, code, detail):
+        super().__init__(detail)
+        self.code = code
+
+
+def is_out_of_memory(exc):
+    if isinstance(exc, MemoryError) or (isinstance(exc, OSError) and exc.errno == errno.ENOMEM):
+        return True
+    torch = sys.modules.get('torch')
+    if isinstance(exc, getattr(torch, 'OutOfMemoryError', ())):
+        return True
+    cv2 = sys.modules.get('cv2')
+    if isinstance(exc, getattr(cv2, 'error', ())) and exc.code == cv2.Error.StsNoMem:
+        return True
+    if isinstance(exc, RuntimeError):
+        message = str(exc).lower()
+        return any(marker in message for marker in ('out of memory', "can't allocate memory", 'cannot allocate memory'))
+    return False
 
 
 def detect_page(detector, image, **options):
@@ -150,7 +182,7 @@ def confirm_clipped_voicing(image, mask, polygon, text, recognize):
 class Models:
     def __init__(self, workspace, weights):
         self.workspace = Path(workspace).resolve(strict=True)
-        self.weights = Path(weights).resolve(strict=True)
+        self.weights = Path(weights).resolve()
         self.loaded = {}
         self.use_mps = os.environ.get('KOMA_MODEL_DEVICE') == 'mps'
         # This child is an installed-weights inference adapter, never a model
@@ -173,38 +205,68 @@ class Models:
         return load('cpu'), 'cpu'
 
     def path(self, value):
-        path = (self.workspace / value).resolve()
+        if not isinstance(value, (str, Path)) or not value:
+            raise WorkerError('PROTOCOL_ERROR', 'Expected a file path in the job workspace')
+        try:
+            path = (self.workspace / value).resolve()
+        except (OSError, ValueError, RuntimeError) as exc:
+            if is_out_of_memory(exc):
+                raise
+            raise WorkerError('PROTOCOL_ERROR', 'Could not resolve a job file path') from exc
         if not path.is_relative_to(self.workspace):
-            raise ValueError('Array path is outside the job workspace')
+            raise WorkerError('PROTOCOL_ERROR', f'Job file path is outside the workspace: {path}')
+        return path
+
+    def weight_path(self, name):
+        path = self.weights / name
+        if not path.is_file():
+            raise WorkerError('MISSING_WEIGHTS', f'Installed model file is missing: {path}')
         return path
 
     def read_array(self, value):
         import numpy as np
+
+        if not isinstance(value, dict) or 'shape' not in value:
+            raise WorkerError('PROTOCOL_ERROR', 'Expected an image array descriptor')
         shape = value['shape']
         if (not isinstance(shape, list) or len(shape) not in (2, 3)
                 or any(type(n) is not int or n <= 0 for n in shape)
-                or (len(shape) == 3 and shape[2] != 3)
-                or math.prod(shape) > MAX_ARRAY_BYTES):
-            raise ValueError('Invalid uint8 array shape')
-        path = self.path(value['path'])
-        if path.stat().st_size != math.prod(shape):
-            raise ValueError('Array byte count does not match shape')
-        return np.fromfile(path, dtype=np.uint8).reshape(shape)
+                or (len(shape) == 3 and shape[2] != 3)):
+            raise WorkerError('INVALID_IMAGE', 'Invalid uint8 array shape')
+        size = math.prod(shape)
+        if size > MAX_ARRAY_BYTES:
+            raise WorkerError('ARRAY_LIMIT_EXCEEDED', f'Image array requires {size} bytes')
+        path = self.path(value.get('path'))
+        try:
+            metadata = path.stat()
+            if not stat.S_ISREG(metadata.st_mode):
+                raise WorkerError('PROTOCOL_ERROR', f'Input array is not a regular file: {path}')
+            if metadata.st_size != size:
+                raise WorkerError('INVALID_IMAGE', f'Array byte count does not match shape: {path}')
+            array = np.fromfile(path, dtype=np.uint8, count=size)
+        except (FileNotFoundError, IsADirectoryError, NotADirectoryError, PermissionError) as exc:
+            raise WorkerError('PROTOCOL_ERROR', f'Cannot read input array: {path}') from exc
+        if array.size != size:
+            raise WorkerError('INVALID_IMAGE', f'Array ended before the stated size: {path}')
+        return array.reshape(shape)
 
     def write_array(self, relative, array):
         import numpy as np
         array = np.ascontiguousarray(array, dtype=np.uint8)
         path = self.path(relative)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open('xb') as handle:
-            handle.write(array.tobytes())
+        if array.nbytes > MAX_ARRAY_BYTES:
+            raise WorkerError('ARRAY_LIMIT_EXCEEDED', f'Output image array requires {array.nbytes} bytes')
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open('xb') as handle:
+                handle.write(array.tobytes())
+        except (FileExistsError, FileNotFoundError, IsADirectoryError, NotADirectoryError, PermissionError) as exc:
+            raise WorkerError('PROTOCOL_ERROR', f'Cannot create output array: {path}') from exc
         return {'path': str(path.relative_to(self.workspace)), 'shape': list(array.shape)}
 
     def detector(self):
         if 'detector' not in self.loaded:
-            model_path = self.weights/'comictextdetector.pt'
-            if not model_path.is_file():
-                raise FileNotFoundError('Installed text detector is missing')
+            model_path = self.weight_path('comictextdetector.pt')
             import torch
             from comic_text_detector.inference import TextDetector
             torch.set_num_threads(4)
@@ -215,29 +277,38 @@ class Models:
 
     def recognizer(self):
         if 'recognizer' not in self.loaded:
-            if not (self.weights/'manga-ocr/pytorch_model.bin').is_file():
-                raise FileNotFoundError('Installed Manga OCR model is missing')
+            model_path = self.weight_path('manga-ocr/pytorch_model.bin').parent
             from manga_ocr import MangaOcr
             import torch
             torch.set_num_threads(4)
-            self.loaded['recognizer'] = MangaOcr(str(self.weights/'manga-ocr'))
+            self.loaded['recognizer'] = MangaOcr(str(model_path))
         return self.loaded['recognizer']
 
     def ocr(self, request):
         import cv2
         from PIL import Image
         from mokuro import __version__
-        from mokuro.manga_page_ocr import InvalidImage, MangaPageOcr
         from mokuro.utils import imread
 
+        path = self.path(request.get('image_path'))
+        try:
+            if not path.is_file():
+                raise WorkerError('PROTOCOL_ERROR', f'OCR input is not a regular file: {path}')
+            image = imread(str(path))
+        except (FileNotFoundError, IsADirectoryError, NotADirectoryError, PermissionError) as exc:
+            raise WorkerError('PROTOCOL_ERROR', f'Cannot read OCR input: {path}') from exc
+        except cv2.error as exc:
+            if is_out_of_memory(exc):
+                raise
+            raise WorkerError('INVALID_IMAGE', f'Cannot decode OCR input: {path}') from exc
+        if image is None:
+            raise WorkerError('INVALID_IMAGE', f'Cannot decode OCR input: {path}')
         detector = self.detector()
         recognize = self.recognizer()
         if 'ocr' not in self.loaded:
+            from mokuro.manga_page_ocr import MangaPageOcr
             self.loaded['ocr'] = MangaPageOcr(disable_ocr=True)
         engine = self.loaded['ocr']
-        image = imread(str(self.path(request['image_path'])))
-        if image is None:
-            raise InvalidImage()
         height, width = image.shape[:2]
         mask, refined, blocks = detect_page(detector, image, refine_mode=1, keep_undetected_mask=True)
         result = {'version': __version__, 'img_width': width, 'img_height': height, 'blocks': []}
@@ -266,6 +337,11 @@ class Models:
         return result
 
     def restore(self, request):
+        image = self.read_array(request.get('image'))
+        mask = self.read_array(request.get('mask'))
+        output = self.path(request.get('output'))
+        if mask.ndim != 2 or image.shape[:2] != mask.shape:
+            raise WorkerError('INVALID_IMAGE', 'Image and mask sizes differ or the mask is not grayscale')
         import cv2
         import numpy as np
         import torch
@@ -275,14 +351,10 @@ class Models:
             from lama_inference import BoundedRGBConvolution
         torch.set_num_threads(4)
         if 'lama' not in self.loaded:
-            model_path = str(self.weights/'anime-manga-big-lama.pt')
+            model_path = str(self.weight_path('anime-manga-big-lama.pt'))
             self.loaded['lama'] = self.load_with_device('LaMa', lambda device: torch.jit.load(
                 model_path, map_location=device).eval())
         model, device = self.loaded['lama']
-        image = self.read_array(request['image'])
-        mask = self.read_array(request['mask'])
-        if mask.ndim != 2 or image.shape[:2] != mask.shape:
-            raise ValueError('Image and mask sizes differ')
         height, width = mask.shape
         rgb = cv2.cvtColor(image, cv2.COLOR_GRAY2RGB if image.ndim == 2 else cv2.COLOR_BGR2RGB)
         factor = min(1.0, 1024 / max(height, width))
@@ -301,10 +373,10 @@ class Models:
         if factor < 1:
             result = cv2.resize(result, (width, height), interpolation=cv2.INTER_CUBIC)
         result = cv2.cvtColor(result, cv2.COLOR_RGB2GRAY if image.ndim == 2 else cv2.COLOR_RGB2BGR)
-        return {'image': self.write_array(request['output'], result)}
+        return {'image': self.write_array(output, result)}
 
     def handle(self, request):
-        operation = request['op']
+        operation = request.get('op')
         if operation in ('health', 'shutdown'):
             return {'protocol': PROTOCOL, 'loaded': sorted(self.loaded)}
         if operation == 'release':
@@ -322,21 +394,24 @@ class Models:
                     sys.modules['torch'].mps.empty_cache()
             return {'loaded': sorted(self.loaded)}
         if operation == 'detect':
-            image = self.read_array(request['image'])
+            image = self.read_array(request.get('image'))
+            raw_output = self.path(request.get('raw_output'))
+            refined_output = self.path(request.get('refined_output'))
             raw, refined, _ = detect_page(self.detector(), image, refine_mode=0, keep_undetected_mask=True)
-            return {'raw': self.write_array(request['raw_output'], raw),
-                    'refined': self.write_array(request['refined_output'], refined)}
+            return {'raw': self.write_array(raw_output, raw), 'refined': self.write_array(refined_output, refined)}
         if operation == 'ocr':
             return self.ocr(request)
         if operation == 'ocr_crop':
             from PIL import Image
-            crop = self.read_array(request['image'])
+            crop = self.read_array(request.get('image'))
+            if crop.ndim != 3:
+                raise WorkerError('INVALID_IMAGE', 'An OCR crop must have three color channels')
             # Rust sends the selected source pixels in OpenCV BGR order.
             image = Image.fromarray(crop[:, :, ::-1])
             return {'source': self.recognizer()(image)}
         if operation == 'restore':
             return self.restore(request)
-        raise ValueError('Unknown model operation')
+        raise WorkerError('PROTOCOL_ERROR', 'Unknown model operation')
 
 
 def main():
@@ -351,19 +426,29 @@ def main():
         operation = None
         try:
             if len(line) > 1024*1024:
-                raise ValueError('Request exceeds protocol limit')
-            request = json.loads(line)
+                raise WorkerError('PROTOCOL_ERROR', 'Request exceeds protocol limit')
+            try:
+                request = json.loads(line)
+            except (ValueError, RecursionError) as exc:
+                raise WorkerError('PROTOCOL_ERROR', 'Request is not valid JSON') from exc
+            if not isinstance(request, dict) or type(request.get('id')) is not int:
+                raise WorkerError('PROTOCOL_ERROR', 'Request needs an integer id')
             identifier = request['id']
-            operation = request['op']
-            if request.get('protocol') != PROTOCOL:
-                raise ValueError('Unsupported model protocol')
+            operation = request.get('op')
+            if type(request.get('protocol')) is not int or request['protocol'] != PROTOCOL:
+                raise WorkerError('PROTOCOL_ERROR', 'Unsupported model protocol')
+            if not isinstance(operation, str):
+                raise WorkerError('PROTOCOL_ERROR', 'Request needs a string operation')
             with contextlib.redirect_stdout(sys.stderr):
                 result = models.handle(request)
             reply = {'id': identifier, 'ok': True, 'result': result}
         except Exception as exc:
-            # No credentials are accepted by this protocol; diagnostics stay off stdout.
-            print(f'{type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
-            reply = {'id': identifier, 'ok': False, 'error': type(exc).__name__}
+            traceback.print_exc()
+            if isinstance(exc, WorkerError):
+                code = exc.code
+            else:
+                code = 'OUT_OF_MEMORY' if is_out_of_memory(exc) else 'INFERENCE_FAILED'
+            reply = {'id': identifier, 'ok': False, 'error': ERROR_SUMMARIES[code], 'error_code': code}
         output.write(json.dumps(reply, ensure_ascii=False)+'\n')
         output.flush()
         if operation == 'shutdown' and reply['ok']:

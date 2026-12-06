@@ -1,4 +1,4 @@
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 import os
@@ -11,12 +11,20 @@ from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 if __package__:
-    from .model_worker import Models, confirm_clipped_voicing, detect_page, recover_truncated_column
+    from .model_worker import Models, WorkerError, confirm_clipped_voicing, detect_page, main, recover_truncated_column
 else:
-    from model_worker import Models, confirm_clipped_voicing, detect_page, recover_truncated_column
+    from model_worker import Models, WorkerError, confirm_clipped_voicing, detect_page, main, recover_truncated_column
 
 
 class ModelWorkerTests(unittest.TestCase):
+    def run_worker(self, directory, requests, *, weights=None):
+        process = subprocess.run([sys.executable, str(Path(__file__).with_name('model_worker.py')),
+                                  '--workspace', directory, '--weights', weights or directory],
+                                 input=''.join((line if isinstance(line, str) else json.dumps(line)) + '\n'
+                                               for line in requests),
+                                 text=True, capture_output=True, timeout=15, check=True)
+        return process, [json.loads(line) for line in process.stdout.splitlines()]
+
     def test_detector_uses_mps_only_when_requested_and_available(self):
         from comic_text_detector import inference
         import torch
@@ -56,6 +64,7 @@ class ModelWorkerTests(unittest.TestCase):
                     patch.object(torch.backends.mps, 'is_available', return_value=True), \
                     patch.object(torch.jit, 'load') as load, redirect_stderr(StringIO()):
                 models = Models(directory, directory)
+                (Path(directory)/'anime-manga-big-lama.pt').touch()
                 image = np.full((8, 8, 3), [22, 66, 77], dtype=np.uint8)
                 mask = np.full((8, 8), 255, dtype=np.uint8)
                 model = Mock(side_effect=lambda image, mask: image)
@@ -207,19 +216,86 @@ class ModelWorkerTests(unittest.TestCase):
 
     def test_protocol_recovers_from_bad_request_and_shuts_down(self):
         with tempfile.TemporaryDirectory() as directory:
-            requests = '\n'.join([
+            private_path = '/private/unintended-request-id'
+            process, replies = self.run_worker(directory, [
                 '{bad json',
-                json.dumps({'protocol': 99, 'id': 1, 'op': 'health'}),
-                json.dumps({'protocol': 1, 'id': 2, 'op': 'health'}),
-                json.dumps({'protocol': 1, 'id': 3, 'op': 'shutdown'}),
-            ])+'\n'
-            process = subprocess.run([sys.executable, str(Path(__file__).with_name('model_worker.py')),
-                                      '--workspace', directory, '--weights', directory],
-                                     input=requests, text=True, capture_output=True, timeout=10, check=True)
-            replies = [json.loads(line) for line in process.stdout.splitlines()]
-            self.assertEqual([r['ok'] for r in replies], [False, False, True, True])
-            self.assertEqual(replies[2]['result'], {'protocol': 1, 'loaded': []})
-            self.assertEqual(replies[3]['id'], 3)
+                [],
+                {'protocol': 1, 'id': private_path, 'op': 'shutdown'},
+                {'protocol': 99, 'id': 1, 'op': 'health'},
+                {'protocol': 1, 'id': 2, 'op': 'unknown'},
+                {'protocol': 1, 'id': 3},
+                {'protocol': 1, 'id': 4, 'op': ['health']},
+                {'protocol': 1, 'id': 5, 'op': 'health'},
+                {'protocol': 1, 'id': 6, 'op': 'shutdown'},
+            ])
+            self.assertEqual([r['ok'] for r in replies], [False] * 7 + [True, True])
+            self.assertEqual([r['id'] for r in replies], [None, None, None, 1, 2, 3, 4, 5, 6])
+            self.assertEqual([r['error_code'] for r in replies[:7]], ['PROTOCOL_ERROR'] * 7)
+            self.assertEqual(replies[0]['error'], 'The model worker request is invalid.')
+            self.assertEqual(replies[7]['result'], {'protocol': 1, 'loaded': []})
+            self.assertNotIn(private_path, process.stdout)
+            self.assertIn('Traceback (most recent call last)', process.stderr)
+            self.assertIn('JSONDecodeError', process.stderr)
+
+    def test_bad_images_paths_and_missing_weights_have_distinct_responses(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workspace = Path(directory)
+            (workspace/'valid.raw').write_bytes(bytes(12))
+            (workspace/'mask.raw').write_bytes(bytes(4))
+            (workspace/'empty.png').touch()
+            (workspace/'corrupt.png').write_bytes(b'not a PNG')
+            private_path = '/private/reference-image.png'
+            rgb = {'path': 'valid.raw', 'shape': [2, 2, 3]}
+            mask = {'path': 'mask.raw', 'shape': [2, 2]}
+            cases = [
+                ({'op': 'ocr_crop'}, 'PROTOCOL_ERROR'),
+                ({'op': 'ocr', 'image_path': private_path}, 'PROTOCOL_ERROR'),
+                ({'op': 'ocr', 'image_path': 'missing.png'}, 'PROTOCOL_ERROR'),
+                ({'op': 'ocr', 'image_path': 'empty.png'}, 'INVALID_IMAGE'),
+                ({'op': 'ocr', 'image_path': 'corrupt.png'}, 'INVALID_IMAGE'),
+                ({'op': 'ocr_crop', 'image': {**rgb, 'path': 'missing.raw'}}, 'PROTOCOL_ERROR'),
+                ({'op': 'ocr_crop', 'image': {**rgb, 'shape': [2, 2, 4]}}, 'INVALID_IMAGE'),
+                ({'op': 'ocr_crop', 'image': {**rgb, 'shape': [3, 3, 3]}}, 'INVALID_IMAGE'),
+                ({'op': 'ocr_crop', 'image': {**rgb, 'shape': [16384, 16384, 3]}}, 'ARRAY_LIMIT_EXCEEDED'),
+                ({'op': 'restore', 'image': rgb, 'mask': rgb, 'output': 'out.raw'}, 'INVALID_IMAGE'),
+                ({'op': 'detect', 'image': rgb, 'raw_output': private_path, 'refined_output': 'mask.bin'},
+                 'PROTOCOL_ERROR'),
+                ({'op': 'detect', 'image': rgb, 'raw_output': 'raw.bin', 'refined_output': 'mask.bin'},
+                 'MISSING_WEIGHTS'),
+                ({'op': 'ocr_crop', 'image': rgb}, 'MISSING_WEIGHTS'),
+                ({'op': 'restore', 'image': rgb, 'mask': mask, 'output': 'out.raw'}, 'MISSING_WEIGHTS'),
+            ]
+            process, replies = self.run_worker(directory, [
+                {'protocol': 1, 'id': index, **request} for index, (request, _) in enumerate(cases)
+            ], weights=workspace/'private-weights')
+            self.assertEqual([r['error_code'] for r in replies], [code for _, code in cases])
+            self.assertEqual(len({r['error'] for r in replies}), 4)
+            self.assertNotIn(private_path, process.stdout)
+            self.assertNotIn('private-weights', process.stdout)
+            self.assertIn(private_path, process.stderr)
+            for name in ('comictextdetector.pt', 'pytorch_model.bin', 'anime-manga-big-lama.pt'):
+                self.assertIn(name, process.stderr)
+
+    def test_runtime_exceptions_return_safe_summaries_and_log_tracebacks(self):
+        import torch
+
+        private_path = '/private/model-runtime-details'
+        errors = [MemoryError(private_path), torch.OutOfMemoryError(private_path),
+                  RuntimeError(f'MPS backend out of memory: {private_path}'),
+                  FileNotFoundError(private_path), KeyError(private_path)]
+        with tempfile.TemporaryDirectory() as directory, redirect_stdout(StringIO()) as stdout, \
+                redirect_stderr(StringIO()) as stderr, patch.object(Models, 'handle', side_effect=errors), \
+                patch.object(sys, 'stdin', [json.dumps({'protocol': 1, 'id': i, 'op': 'ocr'})
+                                            for i in range(len(errors))]), \
+                patch.object(sys, 'argv', ['model_worker.py', '--workspace', directory, '--weights', directory]):
+            main()
+
+        replies = [json.loads(line) for line in stdout.getvalue().splitlines()]
+        self.assertEqual([r['error_code'] for r in replies], ['OUT_OF_MEMORY'] * 3 + ['INFERENCE_FAILED'] * 2)
+        self.assertEqual(replies[-1]['error'], 'Model inference failed.')
+        self.assertNotIn(private_path, stdout.getvalue())
+        self.assertEqual(stderr.getvalue().count('Traceback (most recent call last)'), len(errors))
+        self.assertIn(private_path, stderr.getvalue())
 
     def test_array_roundtrip_and_path_boundary(self):
         import numpy as np
@@ -228,8 +304,9 @@ class ModelWorkerTests(unittest.TestCase):
             expected = np.arange(36, dtype=np.uint8).reshape(3, 4, 3)
             encoded = models.write_array('job/image.bin', expected)
             np.testing.assert_array_equal(models.read_array(encoded), expected)
-            with self.assertRaises(FileExistsError):
+            with self.assertRaises(WorkerError) as error:
                 models.write_array('job/image.bin', expected)
+            self.assertEqual(error.exception.code, 'PROTOCOL_ERROR')
             with self.assertRaises(ValueError):
                 models.path('../escape.bin')
             with self.assertRaises(ValueError):

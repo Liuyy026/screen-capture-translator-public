@@ -154,7 +154,7 @@ impl ImageModels {
             let mask_input = models.write_array("job/mask.bin", mask)?;
             let output = "job/output.bin";
             let reply = models.call(json!({"op":"restore","image":input,"mask":mask_input,"output":output}))
-                .await.context("restore background model")?;
+                .await.map_err(|error| anyhow::anyhow!("背景修补失败：{error}"))?;
             models.read_array(&reply["image"], output, image.cols(), image.rows(), image.channels())
         }).await
     }
@@ -165,7 +165,7 @@ impl ImageModels {
             let raw_name = "job/raw.bin";
             let refined_name = "job/refined.bin";
             let reply = models.call(json!({"op":"detect","image":input,"raw_output":raw_name,"refined_output":refined_name}))
-                .await.context("detect text model")?;
+                .await.map_err(|error| anyhow::anyhow!("文字检测失败：{error}"))?;
             let raw = models.read_array(&reply["raw"], raw_name, image.cols(), image.rows(), 1)?;
             let mut refined = models.read_array(&reply["refined"], refined_name, image.cols(), image.rows(), 1)?;
             for (value, &r) in refined.data_bytes_mut()?.iter_mut().zip(raw.data_bytes()?) {
@@ -182,7 +182,7 @@ impl ImageModels {
             std::fs::copy(image, models.workspace.path().join(&name)).context("copy OCR input into model workspace")?;
             // The worker can load weights and then fail on the image.
             models.ocr_requested = true;
-            models.call(json!({"op":"ocr","image_path":name})).await.context("recognize Japanese text model")
+            models.call(json!({"op":"ocr","image_path":name})).await.map_err(|error| anyhow::anyhow!("日文识别失败：{error}"))
         }).await
     }
 
@@ -191,7 +191,7 @@ impl ImageModels {
             let input = models.write_array("job/crop.bin", image)?;
             models.ocr_requested = true;
             let response = models.call(json!({"op":"ocr_crop","image":input})).await
-                .context("无法识别选区，请检查本地 Manga OCR 模型")?;
+                .map_err(|error| anyhow::anyhow!("选区识别失败：{error}"))?;
             Ok(response["source"].as_str().context("选区识别结果格式无效")?.trim().to_owned())
         }).await
     }
@@ -251,7 +251,7 @@ for line in sys.stdin:
     reply = {'id': request['id'], 'ok': True, 'result': {'protocol': 1}}
     if op == 'detect':
         (workspace / request['raw_output']).write_bytes(b'partial')
-        reply.update(ok=False, error='detection failed')
+        reply.update(ok=False, error_code='OUT_OF_MEMORY', error='/Users/private/weights/model.pt')
     elif op == 'restore':
         (workspace / request['output']).write_bytes(b'partial')
         reply['result'] = {'image': {'path': request['output'], 'shape': [1, 1]}}
@@ -261,7 +261,9 @@ for line in sys.stdin:
 "#)?;
         let mut models = ImageModels::new(Path::new("python3"), &script, directory.path())?;
         let image = Mat::new_rows_cols_with_default(2, 2, CV_8UC1, Scalar::all(0.0))?;
-        assert!(models.detect(&image).await.is_err());
+        let error = models.detect(&image).await.unwrap_err().to_string();
+        assert!(error.contains("内存不足"));
+        assert!(!error.contains("/Users/"));
         assert_eq!(models.workspace.path().read_dir()?.count(), 0);
         assert!(models.restore(&image, &image).await.is_err());
         assert_eq!(models.workspace.path().read_dir()?.count(), 0);

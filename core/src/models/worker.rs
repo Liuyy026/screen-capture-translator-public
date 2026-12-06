@@ -6,6 +6,20 @@ use tokio::{
     process::{Child, ChildStdin, ChildStdout, Command},
 };
 
+// Only locally controlled text crosses the worker boundary. Older workers
+// returned exception class names and third-party workers may include paths.
+fn operation_error(reply: &Value) -> &'static str {
+    let code = reply["error_code"].as_str().or_else(|| reply["error"].as_str());
+    match code {
+        Some("MISSING_WEIGHTS" | "FileNotFoundError") => "本地图像模型权重缺失，请检查模型安装。",
+        Some("INVALID_IMAGE" | "InvalidImage" | "UnidentifiedImageError") => "无法解码图片，请检查文件是否损坏或重新导入。",
+        Some("ARRAY_LIMIT_EXCEEDED") => "图像数据超过大小限制，请缩小图片或选区后重试。",
+        Some("OUT_OF_MEMORY" | "MemoryError" | "OutOfMemoryError") => "推理内存不足，请关闭占用内存的程序或缩小图片后重试。",
+        Some("PROTOCOL_ERROR" | "JSONDecodeError") => "图像工作进程收到无效请求，请检查核心与工作进程版本。",
+        _ => "本地图像推理失败，请查看工作进程诊断日志。",
+    }
+}
+
 /// One serialized model worker. The caller owns the lifetime and job workspace.
 /// Aborting an in-flight request poisons the stream; callers must discard it.
 pub struct ModelWorker {
@@ -19,6 +33,23 @@ pub struct ModelWorker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_errors_localize_codes_and_never_echo_worker_details() {
+        let private = "/Users/private/weights/file.pt";
+        for (code, expected) in [
+            ("MISSING_WEIGHTS", "权重缺失"), ("INVALID_IMAGE", "解码"),
+            ("ARRAY_LIMIT_EXCEEDED", "大小限制"), ("OUT_OF_MEMORY", "内存不足"),
+            ("PROTOCOL_ERROR", "无效请求"), ("INFERENCE_FAILED", "推理失败"),
+            ("unknown", "推理失败"),
+        ] {
+            let message = operation_error(&json!({"error_code":code, "error":private}));
+            assert!(message.contains(expected));
+            assert!(!message.contains(private));
+        }
+        assert!(operation_error(&json!({"error":"InvalidImage"})).contains("解码"));
+        assert!(!operation_error(&json!({"error":private})).contains(private));
+    }
 
     #[tokio::test]
     async fn timed_out_worker_cannot_deliver_a_stale_reply_to_a_new_request() -> Result<()> {
@@ -128,10 +159,7 @@ impl ModelWorker {
         .context("model request timed out")??;
         self.poisoned = false;
         if result["ok"] != true {
-            bail!(
-                "model operation failed: {}",
-                result["error"].as_str().unwrap_or("unknown")
-            )
+            bail!("{}", operation_error(&result));
         }
         Ok(result["result"].clone())
     }
