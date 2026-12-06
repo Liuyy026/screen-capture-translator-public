@@ -62,6 +62,7 @@ impl Runtime {
                 // computes it in memory; it never writes a detection PNG.
                 let reply = display_cache::generate(&canvas, &stored, source, Some(&mut models), None).await?;
                 self.display.save(&key, &reply)?;
+                self.display.remember_page(&key, &sources.cache);
                 reply
             }
         } else {

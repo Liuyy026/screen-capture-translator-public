@@ -17,6 +17,7 @@ use std::{io::Write,path::{Path,PathBuf},sync::Arc};
 use tokio::sync::Mutex;
 
 pub(crate) mod display_cache;
+pub(crate) mod chapter_cache;
 pub(crate) mod page_source;
 pub(crate) mod export_source;
 pub(crate) mod manual_ocr;
@@ -382,12 +383,17 @@ impl Runtime{
         if let Some(revision)=revision{ensure!(format!("{:x}",Sha256::digest(&cache_bytes))==revision,PageRevisionChanged);}
         let key=self.display.key(&image_bytes,&cache_bytes)?;
         let _=crate::store::cache_policy::touch(&cache);
-        if let Some(reply)=self.display.load(&key){return Ok(json!({"reply":reply,"cache_hit":true}));}
+        if let Some(reply)=self.display.load(&key){
+            self.display.remember_page(&key,&cache);
+            return Ok(json!({"reply":reply,"cache_hit":true}));
+        }
         let page=persistence::parse_page(&cache_bytes)?;
         let pixels = page_source::source_canvas(&page, &image_bytes)?;
         let mut models=self.models.lock().await;
         let reply=display_cache::generate(&pixels,&page,None,Some(&mut models),Some(&self.display)).await?;
         self.display.save(&key,&reply)?;
+        self.display.remember_page(&key,&cache);
+        self.display.remember_mask(&pixels,&cache);
         Ok(json!({"reply":reply,"cache_hit":false}))
     }
 

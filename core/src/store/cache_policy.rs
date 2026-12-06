@@ -119,6 +119,15 @@ impl Manager {
         }
     }
 
+    /// A deliberate clear also excludes other daemons rendering these files.
+    pub async fn exclusive_activity(&self) -> Result<(tokio::sync::OwnedRwLockWriteGuard<()>, Vec<File>)> {
+        let gate = self.gate.clone().write_owned().await;
+        loop {
+            if let Some(files) = self.locks(true)? { return Ok((gate, files)); }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     pub fn view_ticket(&self) -> u64 { self.serial.fetch_add(1, Ordering::Relaxed) + 1 }
 
     // Callers hold Activity. Use a filesystem lock so that the revision check,

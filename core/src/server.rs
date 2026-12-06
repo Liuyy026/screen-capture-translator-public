@@ -65,9 +65,15 @@ fn chapter_references_follow_the_supplied_mapping_for_sparse_queues() -> Result<
     Ok(())
 }
 
-async fn execute(runtime:&Runtime,job:&Job,output:&mpsc::Sender<Value>,display_gate:&Semaphore)->Result<Value>{
+async fn execute(runtime:&Arc<Runtime>,job:&Job,output:&mpsc::Sender<Value>,display_gate:&Semaphore)->Result<Value>{
     let r=&job.request;
     match required(r,"op")?{
+        "inspect_chapter_cache" | "clear_chapter_cache" => {
+            let runtime = runtime.clone();
+            let request = r.clone();
+            let handle = tokio::runtime::Handle::current();
+            tokio::task::spawn_blocking(move || handle.block_on(runtime.chapter_cache(&request))).await?
+        },
         "refresh_chapter_ocr" => chapter_ocr::execute(runtime, job, output).await,
         "glossary_list" => Ok(serde_json::to_value(crate::translate::glossary::list(Path::new(required(r, "chapter")?))?)?),
         "glossary_save" | "glossary_remove" => crate::translate::glossary::change(r, r["op"] == "glossary_remove").await,
@@ -199,7 +205,7 @@ async fn run(runtime:Arc<Runtime>,mut job:Job,output:mpsc::Sender<Value>,registr
     let cancelled=|id:&str|json!({"id":id,"event":"cancelled"});
     let reply=if *job.cancel.borrow(){cancelled(&job.id)}else{
         let request=Job{id:job.id.clone(),request:job.request.clone(),cancel:job.cancel.clone()};
-        let result=if request.request["op"] == "refresh_chapter_ocr" {
+        let result=if matches!(request.request["op"].as_str(), Some("refresh_chapter_ocr" | "clear_chapter_cache")) {
             // The chapter stops inside the current OCR call and delivers a
             // page_finished receipt for every already-committed page.
             Some(execute(&runtime,&request,&output,&display_gate).await)
@@ -207,7 +213,7 @@ async fn run(runtime:Arc<Runtime>,mut job:Job,output:mpsc::Sender<Value>,registr
             _=job.cancel.changed()=>None,
             result=execute(&runtime,&request,&output,&display_gate)=>Some(result),
         }};
-        let committed_page_change = matches!(job.request["op"].as_str(), Some("refresh_page_ocr" | "restore_page_cache" | "confirm_proofread_item" | "glossary_apply" | "glossary_save" | "glossary_remove"))
+        let committed_page_change = matches!(job.request["op"].as_str(), Some("clear_chapter_cache" | "refresh_page_ocr" | "restore_page_cache" | "confirm_proofread_item" | "glossary_apply" | "glossary_save" | "glossary_remove"))
             && result.as_ref().is_some_and(Result::is_ok);
         if *job.cancel.borrow() && !committed_page_change {cancelled(&job.id)}else{match result{
             Some(Ok(value))=>json!({"id":job.id,"event":"result","result":value}),
@@ -228,7 +234,7 @@ async fn run(runtime:Arc<Runtime>,mut job:Job,output:mpsc::Sender<Value>,registr
         cleanup_ocr(&runtime).await;
     }
     let passive_layout = job.request["op"] == "chapter_layout_page" && job.request["allow_model_work"] != true;
-    if !passive_layout && !matches!(job.request["op"].as_str(), Some("export_preflight" | "proofread_page" | "confirm_proofread_item" | "glossary_list" | "glossary_scan_page" | "glossary_save" | "glossary_remove" | "glossary_apply")) {
+    if !passive_layout && !matches!(job.request["op"].as_str(), Some("inspect_chapter_cache" | "clear_chapter_cache" | "export_preflight" | "proofread_page" | "confirm_proofread_item" | "glossary_list" | "glossary_scan_page" | "glossary_save" | "glossary_remove" | "glossary_apply")) {
         runtime.maintain_cache().await;
     }
     registry.lock().await.remove(&job.id);
@@ -296,7 +302,7 @@ pub async fn serve(runtime:Runtime)->Result<()>{
             });
         }
         let job=Job{id:id.clone(),request,cancel:receiver};
-        if matches!(job.request["op"].as_str(), Some("process" | "unload_model" | "ocr_crop_preview" | "ocr_crop_apply" | "ocr_crop_apply_batch" | "refresh_page_ocr" | "restore_page_cache" | "refresh_chapter_ocr")){
+        if matches!(job.request["op"].as_str(), Some("clear_chapter_cache" | "process" | "unload_model" | "ocr_crop_preview" | "ocr_crop_apply" | "ocr_crop_apply_batch" | "refresh_page_ocr" | "restore_page_cache" | "refresh_chapter_ocr")){
             if queue.try_send(job).is_err(){registry.lock().await.remove(&id);
                 let _=output.send(json!({"id":id,"event":"error","error":"处理队列已满，请稍后重试"})).await;
             }
