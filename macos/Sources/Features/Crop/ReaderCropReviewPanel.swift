@@ -18,6 +18,7 @@ private struct ReaderCropReviewPanel: View {
     @ObservedObject var reader: Reader
     @ObservedObject var workspace: ReaderWorkspaceState
     let session: ReaderCropSession
+    @FocusState private var cropSourceFocused: Bool
     @CropPanelState private var openTranslations: Set<String> = []
 
     private var blocks: [TextBlock] { reader.page?.blocks ?? [] }
@@ -204,9 +205,12 @@ private struct ReaderCropReviewPanel: View {
                 update(patch.id) { $0.source = text }
             }), axis: .vertical)
             .labelsHidden()
-            .textFieldStyle(.roundedBorder)
+            .textFieldStyle(.plain)
             .lineLimit(1...4)
             .font(.body)
+            .padding(.horizontal, 8).padding(.vertical, 6)
+            .focused($cropSourceFocused)
+            .readerFieldSurface(focused: cropSourceFocused && !session.applying)
             .disabled(session.applying)
             .accessibilityIdentifier("crop-source")
         }

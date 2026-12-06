@@ -42,19 +42,24 @@ struct ReaderGlossaryView: View {
             HStack {
                 Text("本作译名").font(.title2.bold())
                 Spacer()
-                Button("完成") { dismiss() }.keyboardShortcut(.cancelAction).accessibilityIdentifier("glossary-done")
+                Button("完成") { dismiss() }
+                    .buttonStyle(ReaderControlButtonStyle())
+                    .keyboardShortcut(.cancelAction).accessibilityIdentifier("glossary-done")
             }
             Picker("本作译名", selection: $review) {
                 Text("译名表").tag(false)
                 Text("核对旧译文").tag(true)
             }.pickerStyle(.segmented).labelsHidden().accessibilityIdentifier("glossary-tabs")
-            if let problem { Text(problem).foregroundStyle(.red).textSelection(.enabled) }
+            if let problem { ReaderWarningBanner(text: problem) }
             if let book {
                 if review { reviewPane(book) } else { termsPane(book) }
             } else if problem == nil { ProgressView() }
-            else { Button("重新读取") { refreshing = UUID() } }
+            else { Button("重新读取") { refreshing = UUID() }.buttonStyle(ReaderControlButtonStyle()) }
             Spacer(minLength: 0)
         }.padding(20).frame(minWidth: 620, idealWidth: 680, minHeight: 460, idealHeight: 535)
+        .foregroundStyle(ReaderPalette.text)
+        .background(ReaderPalette.bar)
+        .tint(ReaderPalette.accent)
         .task { kept = reader.glossary.keptDecisions() }
         .task(id: refreshing) {
             scanning = review
@@ -112,43 +117,54 @@ struct ReaderGlossaryView: View {
                 Text(book.exists ? "作品文件夹" : "首次保存时可选择作品文件夹").font(.subheadline)
                 Spacer()
                 Button { refreshing = UUID() } label: { Label("刷新译名表", systemImage: "arrow.clockwise").labelStyle(.iconOnly) }
+                    .buttonStyle(ReaderControlButtonStyle())
                     .help("刷新译名表")
-                Button("添加译名…") { sheet = .add }.accessibilityIdentifier("glossary-add")
+                Button("添加译名…") { sheet = .add }
+                    .buttonStyle(ReaderControlButtonStyle())
+                    .accessibilityIdentifier("glossary-add")
             }
-            Text(book.work).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+            Text(book.work).font(.caption).foregroundStyle(ReaderPalette.secondary).textSelection(.enabled)
             if book.entries.isEmpty {
                 ContentUnavailableView("还没有本作译名", systemImage: "text.book.closed",
                     description: Text("在校对好的对白下点「记为本作译名」，或在这里添加人名和称呼。"))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(ReaderPalette.inspector, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(ReaderPalette.separator))
             } else {
                 List(book.entries) { term in
                     HStack {
                         Text(term.source).textSelection(.enabled)
-                        Image(systemName: "arrow.right").foregroundStyle(.secondary).accessibilityHidden(true)
+                        Image(systemName: "arrow.right").foregroundStyle(ReaderPalette.secondary).accessibilityHidden(true)
                         Text(term.target).textSelection(.enabled)
                         Spacer()
                         Button("编辑") { sheet = .edit(term) }
                         Button("移除") { removing = term }
                     }.buttonStyle(.borderless).padding(.vertical, 4)
+                        .listRowBackground(Color.clear)
                 }
+                .scrollContentBackground(.hidden)
+                .background(ReaderPalette.inspector, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(ReaderPalette.separator))
             }
         }
     }
 
     @ViewBuilder private func reviewPane(_ book: GlossaryBook) -> some View {
         if book.entries.isEmpty {
-            Text("先添加一条译名，再核对本章已有的翻译。").foregroundStyle(.secondary)
-            Button("重新读取译名表") { refreshing = UUID() }
+            Text("先添加一条译名，再核对本章已有的翻译。").foregroundStyle(ReaderPalette.secondary)
+            Button("重新读取译名表") { refreshing = UUID() }.buttonStyle(ReaderControlButtonStyle())
         } else {
             HStack {
                 Text("\(reader.folderName) · \(modeName) · \(checked)/\(reader.files.count) 页").font(.callout)
                 Spacer()
-                Button("重新检查") { refreshing = UUID() }.disabled(scanning)
+                Button("重新检查") { refreshing = UUID() }
+                    .buttonStyle(ReaderControlButtonStyle()).disabled(scanning)
             }
             if scanning || checked < reader.files.count {
                 ProgressView(value: Double(checked), total: Double(max(reader.files.count, 1)))
             } else {
                 Text("有可核对译文 \(compared) 页 · 无可核对译文 \(checked - compared - failures) 页 · 检查失败 \(failures) 页")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(ReaderPalette.secondary)
                 HStack {
                     Text("待核对 \(rows.count - keptCount) 句").font(.headline)
                     Spacer()
@@ -158,23 +174,25 @@ struct ReaderGlossaryView: View {
                 if !pageNotes.isEmpty {
                     DisclosureGroup("页面提示（\(pageNotes.count)）") {
                         ScrollView { Text(pageNotes.joined(separator: "\n")).frame(maxWidth: .infinity, alignment: .leading) }
-                            .frame(maxHeight: 75).font(.caption)
+                            .frame(maxHeight: 75).font(.caption).foregroundStyle(ReaderPalette.secondary)
                     }
                 }
                 if compared == 0 {
                     Text(failures == checked ? "本次未能检查任何页面。请查看页面提示后重试。" : "本次没有可核对的已译对白。")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(ReaderPalette.secondary)
                 } else if visibleRows.isEmpty {
-                    Text("已核对的译文中没有待处理的项目。").foregroundStyle(.secondary)
+                    Text("已核对的译文中没有待处理的项目。").foregroundStyle(ReaderPalette.secondary)
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 12) {
                             ForEach(visibleRows) { row in
                                 reviewRow(row)
-                                Divider()
+                                Divider().overlay(ReaderPalette.separator)
                             }
-                        }.padding(.trailing, 6)
+                        }.padding(12)
                     }
+                    .background(ReaderPalette.inspector, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(ReaderPalette.separator))
                 }
             }
         }
@@ -185,11 +203,11 @@ struct ReaderGlossaryView: View {
         let hasDraft = workspace.hasUnsavedDrafts(in: row.inspection.cache)
         return VStack(alignment: .leading, spacing: 5) {
             Text("第 \(row.pageNumber) 页 · \(row.image.lastPathComponent) · 框 \(row.finding.block_id)")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(ReaderPalette.secondary)
             Text(row.finding.source).textSelection(.enabled)
             Text(row.finding.translation).fontWeight(.medium).textSelection(.enabled)
             Text(row.finding.terms.map { "\($0.source) → \($0.target)" }.joined(separator: "，"))
-                .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                .font(.callout).foregroundStyle(ReaderPalette.secondary).textSelection(.enabled)
             HStack {
                 if retained {
                     Button("重新列入") { kept = reader.glossary.keep(false, row: row) }
@@ -208,11 +226,11 @@ struct ReaderGlossaryView: View {
                             .disabled(reader.editCacheIdentity.map(workspace.hasUnsavedDrafts(in:)) == true)
                     }
                 }
-                if hasDraft { Text("请先保存或撤销本页的对白草稿。").font(.caption) }
+                if hasDraft { Text("请先保存或撤销本页的对白草稿。").font(.caption).foregroundStyle(ReaderPalette.secondary) }
             }.controlSize(.small)
             if row.whole {
                 Text("旧缓存只保存了整段译文。需要逐框修改时，可定位此页，运行「识别并翻译」后再检查。")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(ReaderPalette.secondary)
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -255,24 +273,33 @@ private struct GlossaryCorrectionEditor: View {
     let row: GlossaryRow
     let didSave: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @FocusState private var editorFocused: Bool
     @ReaderGlossaryViewState private var text = ""
     @ReaderGlossaryViewState private var saving = false
     @ReaderGlossaryViewState private var problem: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             Text("修改第 \(row.pageNumber) 页 · 框 \(row.finding.block_id)").font(.title2.bold())
             Text(row.finding.source).textSelection(.enabled)
             Text(row.finding.terms.map { "\($0.source) → \($0.target)" }.joined(separator: "，"))
-                .foregroundStyle(.secondary).textSelection(.enabled)
+                .foregroundStyle(ReaderPalette.secondary).textSelection(.enabled)
             Text("修改后的整句译文").font(.headline)
-            TextEditor(text: $text).font(.body).frame(height: 74)
+            TextEditor(text: $text)
+                .scrollContentBackground(.hidden)
+                .font(.body)
+                .padding(.horizontal, 4).padding(.vertical, 6)
+                .frame(height: 80)
+                .focused($editorFocused)
+                .readerFieldSurface(focused: editorFocused)
                 .accessibilityIdentifier("glossary-replacement")
-            Text("相同图片共用本模式的页面缓存。").font(.caption).foregroundStyle(.secondary)
-            if let problem { Text(problem).foregroundStyle(.red).textSelection(.enabled) }
-            HStack {
+            Text("相同图片共用本模式的页面缓存。").font(.caption).foregroundStyle(ReaderPalette.secondary)
+            if let problem { ReaderWarningBanner(text: problem) }
+            HStack(spacing: 10) {
                 Spacer()
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)
+                Button("取消") { dismiss() }
+                    .buttonStyle(ReaderControlButtonStyle())
+                    .keyboardShortcut(.cancelAction).disabled(saving)
                 Button("只修改这句") {
                     saving = true
                     Task {
@@ -283,10 +310,16 @@ private struct GlossaryCorrectionEditor: View {
                             dismiss()
                         } catch { problem = error.localizedDescription + "。可取消并重新检查。" }
                     }
-                }.disabled(saving || text == row.finding.translation || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                .buttonStyle(ReaderPrimaryButtonStyle())
+                .disabled(saving || text == row.finding.translation || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .keyboardShortcut(.defaultAction).accessibilityIdentifier("glossary-apply")
             }
-        }.padding(20).frame(width: 500).onAppear { text = row.finding.translation }
+        }.padding(20).frame(width: 500)
+        .foregroundStyle(ReaderPalette.text)
+        .background(ReaderPalette.bar)
+        .tint(ReaderPalette.accent)
+        .onAppear { text = row.finding.translation }
         .interactiveDismissDisabled(saving)
     }
 }

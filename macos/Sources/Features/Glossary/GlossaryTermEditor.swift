@@ -49,6 +49,7 @@ struct GlossaryTermEditor: View {
     var editing: GlossaryTerm? = nil
     let didSave: (GlossaryBook) -> Void
     @Environment(\.dismiss) private var dismiss
+    @FocusState private var focusedField: String?
     @TermState private var book: GlossaryBook?
     @TermState private var scope = ""
     @TermState private var source = ""
@@ -71,7 +72,7 @@ struct GlossaryTermEditor: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(editing == nil ? "记为本作译名" : "编辑本作译名").font(.title2.bold())
             if let dialogue {
-                Text("在对白中划选人名或称呼，也可以直接填写。").foregroundStyle(.secondary)
+                Text("在对白中划选人名或称呼，也可以直接填写。").foregroundStyle(ReaderPalette.secondary)
                 pairedField("日文原词", quote: dialogue.0, text: $source, id: "glossary-source")
                 pairedField("本作译名", quote: dialogue.1, text: $target, id: "glossary-target")
             } else {
@@ -94,25 +95,32 @@ struct GlossaryTermEditor: View {
                             }.fixedSize().accessibilityIdentifier("glossary-scope")
                         }
                     }
-                    Text(scope).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text(scope).font(.caption).foregroundStyle(ReaderPalette.secondary).textSelection(.enabled)
                     if !book.exists {
                         Text("多章共用时，首次保存前请选择包含这些章节的作品文件夹。")
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(ReaderPalette.secondary)
                     }
                 }
             }
             if let existing {
                 Text(existing.target == term.target ? "已记入这个译名。" : "当前记录为「\(existing.target)」。更新后，后续翻译会参考新译名。")
-                    .font(.callout)
+                    .font(.callout).foregroundStyle(ReaderPalette.secondary)
             }
-            if let problem { Text(problem).foregroundStyle(.red).textSelection(.enabled) }
-            HStack {
+            if let problem { ReaderWarningBanner(text: problem) }
+            HStack(spacing: 10) {
                 Spacer()
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)
+                Button("取消") { dismiss() }
+                    .buttonStyle(ReaderControlButtonStyle())
+                    .keyboardShortcut(.cancelAction).disabled(saving)
                 Button(existing == nil ? "记住译名" : "更新译名") { save() }
+                    .buttonStyle(ReaderPrimaryButtonStyle())
                     .keyboardShortcut(.defaultAction).disabled(!canSave).accessibilityIdentifier("glossary-save")
             }
-        }.padding(22).frame(width: 510).interactiveDismissDisabled(saving)
+        }.padding(22).frame(width: 510)
+        .foregroundStyle(ReaderPalette.text)
+        .background(ReaderPalette.bar)
+        .tint(ReaderPalette.accent)
+        .interactiveDismissDisabled(saving)
         .task {
             source = editing?.source ?? ""
             target = editing?.target ?? ""
@@ -125,14 +133,22 @@ struct GlossaryTermEditor: View {
     }
 
     private func pairedField(_ title: String, quote: String?, text: Binding<String>, id: String) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+        let fieldDisabled = saving || (id == "glossary-source" && editing != nil)
+        return VStack(alignment: .leading, spacing: 5) {
             Text(title).font(.headline)
             if let quote {
                 SelectableDialogue(text: quote, label: title + "所在对白") { text.wrappedValue = $0.components(separatedBy: .newlines).joined() }
-                    .frame(height: 48).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 5))
+                    .frame(height: 48)
+                    .background(ReaderPalette.inspector, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ReaderPalette.separator))
             }
-            TextField(title, text: text).textFieldStyle(.roundedBorder)
-                .disabled(saving || (id == "glossary-source" && editing != nil)).accessibilityIdentifier(id)
+            TextField(title, text: text)
+                .textFieldStyle(.plain)
+                .padding(.horizontal, 9).padding(.vertical, 7)
+                .focused($focusedField, equals: id)
+                .readerFieldSurface(focused: focusedField == id && !fieldDisabled)
+                .opacity(fieldDisabled ? 0.65 : 1)
+                .disabled(fieldDisabled).accessibilityIdentifier(id)
         }
     }
 

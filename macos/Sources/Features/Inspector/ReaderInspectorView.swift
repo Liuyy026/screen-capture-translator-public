@@ -21,7 +21,6 @@ struct ReaderInspectorView: View {
                     Spacer()
                     Text("共 \(reader.page?.blocks.count ?? 0) 项").font(.caption)
                         .foregroundStyle(ReaderPalette.secondary)
-                    ReaderCropOCRButton(reader: reader)
                 }.padding(12)
                 Divider().overlay(ReaderPalette.separator)
             }
@@ -137,17 +136,6 @@ struct ReaderInspectorView: View {
     }
 }
 
-private struct ReaderCropOCRButton: View {
-    @ObservedObject var reader: Reader
-
-    var body: some View {
-        Button { reader.beginCrop() } label: {
-            Label("圈选补识别", systemImage: "viewfinder").labelStyle(.iconOnly)
-        }.buttonStyle(ReaderControlButtonStyle()).disabled(!reader.canBeginCrop)
-            .help("圈选补识别").accessibilityIdentifier("start-crop-ocr")
-    }
-}
-
 struct ReaderSelectedBlockEditor: View {
     @ObservedObject var reader: Reader
     @ObservedObject var workspace: ReaderWorkspaceState
@@ -156,6 +144,7 @@ struct ReaderSelectedBlockEditor: View {
     @Binding var showsTypography: Bool
     @Binding var showsTypographyDetails: Bool
     var isChapterReview = false
+    @FocusState private var focusedField: String?
     @InspectorState private var remembersTerm = false
 
     private var draft: ReaderEditDraft { workspace.draft(for: key, block: block) }
@@ -197,7 +186,6 @@ struct ReaderSelectedBlockEditor: View {
                 }
                 Spacer(minLength: 0)
                 if !isChapterReview {
-                    ReaderCropOCRButton(reader: reader)
                     Button { move(-1) } label: { Label("上一条对白", systemImage: "chevron.up").labelStyle(.iconOnly) }
                         .disabled(index == 0).help("上一条对白").accessibilityIdentifier("previous-dialogue")
                     Button { move(1) } label: { Label("下一条对白", systemImage: "chevron.down").labelStyle(.iconOnly) }
@@ -290,7 +278,8 @@ struct ReaderSelectedBlockEditor: View {
     }
 
     private func field(_ title: String, text: Binding<String>, identifier: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        let isFocused = focusedField == identifier && !disabled
+        return VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.system(size: 11)).foregroundStyle(ReaderPalette.secondary)
             // Measure at the editor's wrapping width, including the empty line after a final Return.
             Text(verbatim: text.wrappedValue + "\u{200B}")
@@ -300,12 +289,11 @@ struct ReaderSelectedBlockEditor: View {
                 .overlay {
                     TextEditor(text: text).scrollContentBackground(.hidden)
                         .padding(.horizontal, 3)
+                        .focused($focusedField, equals: identifier)
                         .disabled(disabled).accessibilityLabel(title).accessibilityIdentifier(identifier)
                 }
                 .font(.system(size: 13)).padding(.vertical, 7)
-                .background(ReaderPalette.bar)
-                .clipShape(RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ReaderPalette.fieldBorder, lineWidth: 1))
+                .readerFieldSurface(focused: isFocused)
         }
     }
 

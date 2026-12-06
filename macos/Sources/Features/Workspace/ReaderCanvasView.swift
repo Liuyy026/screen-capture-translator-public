@@ -9,6 +9,7 @@ struct ReaderCanvasView: View {
     let image: NSImage
     let showsSelection: Bool
     let cropZoom: ReaderCropZoom?
+    @Binding var frameFitWarning: String?
     let select: (String) -> Void
     let setCropZoom: (ReaderCropZoom.Mode) -> Void
     @ViewState private var framePreview: FramePreview?
@@ -57,9 +58,11 @@ struct ReaderCanvasView: View {
                           ? "双指捏合缩放，放大后可按住鼠标左键拖动图片。单击文字框定位对白，双击空白处取消选中。"
                           : "拖动框选，单击琥珀色选区切换。双指捏合缩放，滚动或按住 Option 拖动可移动画面。")
             }.onChange(of: reader.zoom) { _, _ in controller.endDrag(); framePreview = nil }
-                .onChange(of: reader.frameEditIdentity) { _, _ in framePreview = nil }
-                .onChange(of: reader.displayMode) { _, _ in framePreview = nil }
-                .onChange(of: reader.cropSession?.id) { _, _ in framePreview = nil }
+                .onChange(of: reader.frameEditIdentity) { _, _ in resetFrameEdit() }
+                .onChange(of: reader.selectedBlock) { _, _ in frameFitWarning = nil }
+                .onChange(of: reader.displayMode) { _, _ in resetFrameEdit() }
+                .onChange(of: reader.cropSession?.id) { _, _ in resetFrameEdit() }
+                .onDisappear { resetFrameEdit() }
                 .overlay(alignment: .topLeading) {
                     if let session, session.scope != nil {
                         cropScopeControls(mode: ReaderCropZoom.current(in: session, override: cropZoom).mode)
@@ -68,6 +71,11 @@ struct ReaderCanvasView: View {
                 }
         }.background(ReaderPalette.canvas).accessibilityElement(children: .contain)
             .accessibilityIdentifier("reader-canvas")
+    }
+
+    private func resetFrameEdit() {
+        framePreview = nil
+        frameFitWarning = nil
     }
 
     private func cropScopeControls(mode: ReaderCropZoom.Mode) -> some View {
@@ -160,14 +168,14 @@ struct ReaderCanvasView: View {
                                            presentation: reader.previewFrame(frame, for: block, in: region))
                 }
                 if commit {
-                    framePreview = nil
+                    resetFrameEdit()
                     if preview.presentation != nil { reader.setTextFrame(frame, for: block) }
                     else if region.block_ids.count > 1, !reader.readingPresentations.contains(where: { $0.id == region.id }),
                             reader.canStageFrame(frame, for: block, sharing: region) {
                         if reader.setTextFrame(frame, for: block) {
                             reader.message = "已保存这条对白的位置。调整同框其余对白后可一起回填。"
                         }
-                    } else { reader.message = "排字框未保存。请拉宽框、缩小字号或检查同框对白。" }
+                    } else { frameFitWarning = "排字框未保存。请拉宽框、缩小字号或检查同框对白。" }
                 } else { framePreview = preview }
             }, cancel: { framePreview = nil })
             .frame(width: size.width, height: size.height)

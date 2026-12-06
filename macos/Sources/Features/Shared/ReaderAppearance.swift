@@ -26,8 +26,51 @@ enum ReaderPalette {
     static let accent = adaptive(0x4c4037, 0xe0d2be)
     static let primary = adaptive(0x35312c, 0xe5ddd0)
     static let onPrimary = adaptive(0xfffaf1, 0x2b2722)
+    static let warningSurface = adaptive(0xfdf2e2, 0x3b2c1a)
+    static let warningBorder = adaptive(0xe0b984, 0x70512a)
+    static let warningText = adaptive(0x8a4b08, 0xf2c078)
+    static let statusReady = adaptive(0x4d7c4f, 0x7ec281)
+    static let statusIdle = adaptive(0xb07232, 0xe0a45e)
     // These marks sit on the original comic, whose colors do not follow macOS appearance.
     static let marker = Color(red: 119.0 / 255, green: 83.0 / 255, blue: 61.0 / 255)
+}
+
+extension View {
+    func readerFieldSurface(focused: Bool, cornerRadius: CGFloat = 6) -> some View {
+        self
+            .background(ReaderPalette.bar, in: RoundedRectangle(cornerRadius: cornerRadius))
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius)
+                    .strokeBorder(focused ? ReaderPalette.accent : ReaderPalette.fieldBorder,
+                                  lineWidth: focused ? 1.5 : 1)
+            )
+            .shadow(color: focused ? ReaderPalette.accent.opacity(0.18) : .clear, radius: 2.5, x: 0, y: 0)
+            .animation(.easeOut(duration: 0.14), value: focused)
+    }
+}
+
+struct ReaderWarningBanner: View {
+    let text: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 7) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(ReaderPalette.warningText)
+                .padding(.top, 1)
+            Text(text)
+                .font(.callout)
+                .foregroundStyle(ReaderPalette.warningText)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(ReaderPalette.warningSurface, in: RoundedRectangle(cornerRadius: 7))
+        .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(ReaderPalette.warningBorder, lineWidth: 1))
+    }
 }
 
 struct ReaderControlButtonStyle: ButtonStyle {

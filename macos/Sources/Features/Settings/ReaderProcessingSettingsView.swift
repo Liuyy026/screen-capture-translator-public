@@ -3,6 +3,7 @@ import SwiftUI
 struct ReaderProcessingSettingsView: View {
     @ObservedObject var reader: Reader
     let openConnection: () -> Void
+    let enhanceChapter: () -> Void
 
     var body: some View {
         ScrollView {
@@ -40,6 +41,13 @@ struct ReaderProcessingSettingsView: View {
                     }
                     if !reader.srStatus.isEmpty {
                         Text(reader.srStatus).font(.caption).foregroundStyle(ReaderPalette.secondary).textSelection(.enabled)
+                    }
+                    HStack {
+                        Button("整章超分", action: enhanceChapter)
+                            .buttonStyle(ReaderControlButtonStyle())
+                            .disabled(!reader.canEnhanceChapter || reader.cropSession != nil)
+                            .help("按当前设置超分整个文件夹；前置增强关闭时使用 MetalFX。")
+                        Spacer()
                     }
                 }.disabled(reader.busy)
                 Divider()

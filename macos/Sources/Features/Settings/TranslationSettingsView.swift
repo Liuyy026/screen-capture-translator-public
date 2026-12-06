@@ -4,7 +4,10 @@ import Foundation
 private typealias FormState<Value> = SwiftUI.State<Value>
 
 struct TranslationSettingsView: View {
+    private enum Field { case address, apiKey }
+
     @ObservedObject var reader: Reader
+    @FocusState private var focusedField: Field?
     @FormState private var provider: String
     @FormState private var address: String
     @FormState private var apiKey: String
@@ -39,34 +42,52 @@ struct TranslationSettingsView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 14) {
             Text("翻译接口设置").font(.title2.bold())
             Picker("翻译服务", selection: $provider) {
                 Text("Ollama").tag("ollama")
                 Text("oMLX").tag("omlx")
-            }.pickerStyle(.segmented)
-            TextField("接口地址", text: $address).textFieldStyle(.roundedBorder)
-                .accessibilityLabel("接口地址")
-            SecureField("API Key（按需填写）", text: $apiKey).textFieldStyle(.roundedBorder)
-                .accessibilityLabel("API Key")
-            Toggle("将 API Key 保存在本地配置文件", isOn: $rememberKey)
-            Text("开发期间使用本地明文配置，仅当前用户可读写；不勾选时密钥仅在本次运行中使用。")
-                .font(.caption).foregroundStyle(.secondary)
-            Text(reader.connectionConfigURL.path)
-                .font(.caption2).foregroundStyle(.secondary).textSelection(.enabled)
+            }.pickerStyle(.segmented).labelsHidden()
+            VStack(alignment: .leading, spacing: 5) {
+                Text("接口地址").font(.caption).foregroundStyle(ReaderPalette.secondary)
+                TextField("http://127.0.0.1:11439", text: $address)
+                    .textFieldStyle(.plain)
+                    .padding(.horizontal, 9).padding(.vertical, 7)
+                    .focused($focusedField, equals: .address)
+                    .readerFieldSurface(focused: focusedField == .address)
+                    .accessibilityLabel("接口地址")
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                Text("API Key（按需填写）").font(.caption).foregroundStyle(ReaderPalette.secondary)
+                SecureField("按需填写", text: $apiKey)
+                    .textFieldStyle(.plain)
+                    .padding(.horizontal, 9).padding(.vertical, 7)
+                    .focused($focusedField, equals: .apiKey)
+                    .readerFieldSurface(focused: focusedField == .apiKey)
+                    .accessibilityLabel("API Key")
+            }
+            VStack(alignment: .leading, spacing: 5) {
+                Toggle("将 API Key 保存在本地配置文件", isOn: $rememberKey)
+                    .toggleStyle(.checkbox)
+                Text("开发期间使用本地明文配置，仅当前用户可读写；不勾选时密钥仅在本次运行中使用。")
+                    .font(.caption).foregroundStyle(ReaderPalette.secondary)
+                Text(reader.connectionConfigURL.path)
+                    .font(.caption2).foregroundStyle(ReaderPalette.secondary).textSelection(.enabled)
+            }
             if let configurationError = reader.configurationLoadError {
-                Text(configurationError).font(.callout).foregroundStyle(.orange).textSelection(.enabled)
+                ReaderWarningBanner(text: configurationError)
             }
             Text(provider == "omlx" ? "连接已启动的 oMLX。Koma 会在切换模型和退出时请求释放用过的模型。" :
                  "使用本机或其他设备上的 Ollama。默认本机地址可由应用自动启动。")
-                .font(.caption).foregroundStyle(.secondary)
-            HStack {
+                .font(.caption).foregroundStyle(ReaderPalette.secondary)
+            HStack(spacing: 10) {
                 Button(testing ? "正在连接…" : "连接并获取模型") { testConnection() }
+                    .buttonStyle(ReaderControlButtonStyle())
                     .accessibilityIdentifier("translation-connect")
                     .disabled(testing)
                 if testing { ProgressView().controlSize(.small) }
                 if isConnected {
-                    Text("已连接 · \(models.count) 个模型").font(.caption).foregroundStyle(.secondary)
+                    Text("已连接 · \(models.count) 个模型").font(.caption).foregroundStyle(ReaderPalette.secondary)
                 }
             }
             if !models.isEmpty {
@@ -74,10 +95,13 @@ struct TranslationSettingsView: View {
                     ForEach(models, id: \.self) { Text($0).tag($0) }
                 }
             }
-            if let error { Text(error).foregroundStyle(.orange).font(.callout).textSelection(.enabled) }
-            HStack {
+            if let error {
+                ReaderWarningBanner(text: error)
+            }
+            HStack(spacing: 10) {
                 Spacer()
                 Button("取消") { reader.showConnectionSettings = false }
+                    .buttonStyle(ReaderControlButtonStyle())
                     .accessibilityIdentifier("translation-cancel").keyboardShortcut(.cancelAction)
                 Button("保存并使用") {
                     do {
@@ -85,9 +109,15 @@ struct TranslationSettingsView: View {
                                                    models: models, rememberKey: rememberKey)
                         reader.showConnectionSettings = false
                     } catch { self.error = error.localizedDescription }
-                }.accessibilityIdentifier("translation-save").keyboardShortcut(.defaultAction).disabled(!canSave)
+                }
+                .buttonStyle(ReaderPrimaryButtonStyle())
+                .accessibilityIdentifier("translation-save").keyboardShortcut(.defaultAction).disabled(!canSave)
             }
-        }.padding(24).frame(width: 530)
+        }
+        .padding(24).frame(width: 530)
+        .foregroundStyle(ReaderPalette.text)
+        .background(ReaderPalette.bar)
+        .tint(ReaderPalette.accent)
             .onChange(of: provider) { _, value in
                 cancelConnectionTest()
                 let saved = reader.savedConnection(value)
