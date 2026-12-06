@@ -1,14 +1,11 @@
 import SwiftUI
 import AppKit
 
-private typealias ViewState<Value> = SwiftUI.State<Value>
-
 struct ReaderStatusView: View {
     @ObservedObject var reader: Reader
+    @ObservedObject var workspace: ReaderWorkspaceState
     let showDialogue: (String) -> Void
     let openExportTarget: (ExportReviewTarget) -> Void
-    @ViewState private var showsDiagnostics = false
-    @ViewState private var showsExportOmissions = false
 
     private var layoutNotice: String? {
         guard reader.cropSession == nil, reader.displayMode == 2, reader.page != nil else { return nil }
@@ -45,17 +42,17 @@ struct ReaderStatusView: View {
                 if reader.busy && reader.queueTotal > 1 { Text("\(reader.queueDone) / \(reader.queueTotal)").monospacedDigit() }
                 if let export = reader.lastChapterExport {
                     if !reader.lastChapterExportOmissions.isEmpty {
-                        Button("导出未回填详情") { showsExportOmissions.toggle() }
+                        Button("导出未回填详情") { workspace.showsExportOmissions.toggle() }
                             .buttonStyle(.link)
                             .accessibilityIdentifier("export-omissions-details")
-                            .popover(isPresented: $showsExportOmissions, arrowEdge: .bottom) {
+                            .popover(isPresented: $workspace.showsExportOmissions, arrowEdge: .bottom) {
                                 VStack(alignment: .leading, spacing: 8) {
                                     Text("导出未回填详情").font(.headline)
                                     Text(export.lastPathComponent).font(.caption).foregroundStyle(.secondary)
                                     ExportOmissionsView(omissions: reader.lastChapterExportOmissions,
                                         jump: reader.canReviewLastExport ? { number, omission in
                                             guard let target = reader.lastExportTarget(page: number, omission: omission) else { return }
-                                            showsExportOmissions = false
+                                            workspace.showsExportOmissions = false
                                             openExportTarget(target)
                                         } : nil)
                                 }.padding(16).frame(width: 410, height: 285)
@@ -66,12 +63,12 @@ struct ReaderStatusView: View {
                         .buttonStyle(.link).help(export.path)
                 }
                 Spacer(minLength: 8)
-                Button("本页诊断") { showsDiagnostics.toggle() }
+                Button("本页诊断") { workspace.showsDiagnostics.toggle() }
                     .buttonStyle(.link).disabled(reader.selected == nil || reader.cropSession != nil)
                     .accessibilityIdentifier("page-diagnostics")
-                    .popover(isPresented: $showsDiagnostics, arrowEdge: .bottom) {
+                    .popover(isPresented: $workspace.showsDiagnostics, arrowEdge: .bottom) {
                         ReaderDiagnosticsView(reader: reader) { id in
-                            showsDiagnostics = false
+                            workspace.showsDiagnostics = false
                             showDialogue(id)
                         }
                     }
@@ -80,6 +77,6 @@ struct ReaderStatusView: View {
             }.font(.system(size: 11)).foregroundStyle(ReaderPalette.secondary)
                 .padding(.horizontal, 12).padding(.vertical, 7)
         }.background(ReaderPalette.bar)
-            .onChange(of: reader.lastChapterExport) { _, _ in showsExportOmissions = false }
+            .onChange(of: reader.lastChapterExport) { _, _ in workspace.showsExportOmissions = false }
     }
 }

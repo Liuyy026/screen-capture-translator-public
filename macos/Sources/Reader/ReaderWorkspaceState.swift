@@ -38,6 +38,8 @@ struct ReaderEditDraft: Equatable {
     @Published var showsInspector = true
     @Published var showsPages = false
     @Published var showsProcessingSettings = false
+    @Published var showsDiagnostics = false
+    @Published var showsExportOmissions = false
     @Published var showsExportOptions = false
     @Published private(set) var drafts: [ReaderDraftKey: ReaderEditDraft] = [:]
 

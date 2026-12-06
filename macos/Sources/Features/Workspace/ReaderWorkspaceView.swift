@@ -75,9 +75,10 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
             GeometryReader { geometry in
                 readerSplit(windowWidth: geometry.size.width)
             }
-            ReaderStatusView(reader: reader, showDialogue: selectBlock, openExportTarget: openExportTarget)
+            ReaderStatusView(reader: reader, workspace: workspace, showDialogue: selectBlock, openExportTarget: openExportTarget)
         }
         .foregroundStyle(ReaderPalette.text).background(ReaderPalette.bar).tint(ReaderPalette.accent)
+        .background { ReaderKeyboardShortcuts(handle: handleShortcut) }
         .navigationTitle(reader.folderName)
         .navigationSubtitle(reader.selected?.lastPathComponent ?? "Koma · 本地漫画翻译")
         .toolbar { readerToolbar }
@@ -369,6 +370,35 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
             .background(ReaderPalette.bar)
     }
 
+    private var blocksReadingShortcuts: Bool {
+        cropping || reader.showConnectionSettings || workspace.showsExportOptions || showsChapterTypography
+            || showsWorkGlossary || showsChapterReview || pageCachePrompt != nil || workspace.showsPages
+            || workspace.showsProcessingSettings || workspace.showsDiagnostics || workspace.showsExportOmissions
+    }
+
+    private func canMovePage(_ offset: Int) -> Bool {
+        guard let selected = reader.selected, let index = reader.files.firstIndex(of: selected) else { return false }
+        return reader.files.indices.contains(index + offset)
+    }
+
+    private func handleShortcut(_ shortcut: ReaderKeyboardShortcuts.Action) -> Bool {
+        guard !blocksReadingShortcuts else { return false }
+        switch shortcut {
+        case .page(let offset):
+            guard canMovePage(offset) else { return false }
+            reader.move(offset)
+        case .zoom(let step):
+            guard reader.image != nil else { return false }
+            let range = ReaderCanvasGeometry.readingZoomRange
+            reader.zoom = step == 0 ? 1 : min(range.upperBound, max(range.lowerBound, reader.zoom + step))
+        }
+        return true
+    }
+
+    private static func zoomTitle(_ zoom: Double) -> String {
+        abs(zoom - 1) < 0.005 ? "适合窗口" : "\(Int((zoom * 100).rounded()))%"
+    }
+
     private var readingControls: some View {
         HStack(spacing: 8) {
             Picker("显示", selection: $reader.displayMode) {
@@ -380,8 +410,8 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
             Spacer(minLength: 8)
             HStack(spacing: 6) {
                 Button { reader.move(-1) } label: { Image(systemName: "chevron.left") }
-                    .disabled(reader.selected == reader.files.first || reader.files.isEmpty)
-                    .help("上一页").accessibilityIdentifier("previous-page")
+                    .disabled(!canMovePage(-1))
+                    .help("上一页（← 或 ⌘[）").accessibilityIdentifier("previous-page")
                 Button { workspace.showsPages.toggle() } label: {
                     HStack(spacing: 6) {
                         Text(pageNumber).monospacedDigit()
@@ -396,16 +426,22 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
                         }
                     }
                 Button { reader.move(1) } label: { Image(systemName: "chevron.right") }
-                    .disabled(reader.selected == reader.files.last || reader.files.isEmpty)
-                    .help("下一页").accessibilityIdentifier("next-page")
+                    .disabled(!canMovePage(1))
+                    .help("下一页（→ 或 ⌘]）").accessibilityIdentifier("next-page")
             }.buttonStyle(ReaderControlButtonStyle()).font(.system(size: 12))
             Spacer(minLength: 8)
-            Picker("画面缩放", selection: $reader.zoom) {
+            Menu {
                 ForEach(Array(stride(from: 0.5, through: 3.0, by: 0.25)), id: \.self) { zoom in
-                    Text(zoom == 1 ? "适合窗口" : "\(Int(zoom * 100))%").tag(zoom)
+                    Toggle(Self.zoomTitle(zoom), isOn: Binding(
+                        get: { abs(reader.zoom - zoom) < 0.005 },
+                        set: { _ in reader.zoom = zoom }
+                    ))
                 }
-            }.labelsHidden().frame(width: 102).disabled(reader.image == nil)
+            } label: {
+                Text(Self.zoomTitle(reader.zoom))
+            }.frame(width: 102).disabled(reader.image == nil)
                 .accessibilityIdentifier("reader-zoom")
+                .help("画面缩放（⌘= 放大，⌘- 缩小，⌘0 适合窗口）")
             Button { workspace.showsInspector.toggle() } label: {
                 Label("对白", systemImage: "sidebar.right").font(.system(size: 12))
                     .padding(.horizontal, 7).padding(.vertical, 5)
