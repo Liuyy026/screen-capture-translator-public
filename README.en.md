@@ -6,13 +6,13 @@ Koma recognizes Japanese dialogue on an Apple Silicon Mac, translates it and typ
 
 ## Download
 
-**[Download Koma v2.3 for macOS (ZIP)](https://github.com/Liuyy026/screen-capture-translator-public/releases/download/v2.3/Koma-2.3-macOS-arm64.zip)** · [SHA-256 checksum](https://github.com/Liuyy026/screen-capture-translator-public/releases/download/v2.3/SHA256SUMS.txt) · [v2.3 release page](https://github.com/Liuyy026/screen-capture-translator-public/releases/tag/v2.3)
+**[Download Koma v2.4 for macOS (ZIP)](https://github.com/Liuyy026/screen-capture-translator-public/releases/download/v2.4/Koma-2.4-macOS-arm64.zip)** · [SHA-256 checksum](https://github.com/Liuyy026/screen-capture-translator-public/releases/download/v2.4/SHA256SUMS.txt) · [v2.4 release page](https://github.com/Liuyy026/screen-capture-translator-public/releases/tag/v2.4)
 
 Requires Apple Silicon and macOS 14 or later. Unzip and open `Koma.app` to read a chapter or try the sample pages. Quit the app and run the included `准备组件.command` to install OCR, restoration and Real-CUGAN components. The release app continues to use existing settings and caches in `KomaReaderRelease`. [Package instructions (Chinese)](macos/release/README.md)
 
-In v2.3 you can choose ordinary or vision-assisted translations for each export. The reader checks the selected pages and shows differing manual translations saved in the other mode. Select a missed area to correct its OCR, or move and resize a Chinese text frame before saving the chapter as PNGs. [Mac reader guide](macos/README.en.md)
+In v2.4, pinch to zoom while reading or selecting missed text, or use the keyboard to turn pages and change the zoom level. The **…** menu shows how many pages each translation mode has cached and lets you clear recognition results, translations and rendered overlays for the current chapter. [Mac reader guide](macos/README.en.md)
 
-The previous download remains on the [macOS v0.22 release page](https://github.com/Liuyy026/screen-capture-translator-public/releases/tag/v0.22). See [Run from source](#run-from-source) for build instructions.
+The previous download remains on the [macOS v2.3 release page](https://github.com/Liuyy026/screen-capture-translator-public/releases/tag/v2.3). See [Run from source](#run-from-source) for build instructions.
 
 Find the legacy Windows source and setup instructions in [Koma-Windows-Legacy](https://github.com/Liuyy026/Koma-Windows-Legacy) and the [Windows validation guide (Chinese)](https://github.com/Liuyy026/Koma-Windows-Legacy/blob/main/Windows%E5%AE%9E%E6%9C%BA%E9%AA%8C%E8%AF%81.md).
 

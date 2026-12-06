@@ -16,8 +16,8 @@ import os
 import sys
 root = Path.cwd()
 info = {'CFBundleName': 'Koma', 'CFBundleDisplayName': 'Koma',
-        'CFBundleIdentifier': os.environ.get('KOMA_APP_ID', 'local.koma.reader.rust'), 'CFBundleVersion': '2.3',
-        'CFBundleShortVersionString': '2.3', 'CFBundleExecutable': 'KomaRustReader',
+        'CFBundleIdentifier': os.environ.get('KOMA_APP_ID', 'local.koma.reader.rust'), 'CFBundleVersion': '2.4',
+        'CFBundleShortVersionString': '2.4', 'CFBundleExecutable': 'KomaRustReader',
         'CFBundleIconFile': 'AppIcon.icns',
         'CFBundlePackageType': 'APPL', 'LSMinimumSystemVersion': '14.0',
         'NSHighResolutionCapable': True, 'NSPrincipalClass': 'NSApplication',
