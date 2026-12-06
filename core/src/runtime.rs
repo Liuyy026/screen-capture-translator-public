@@ -32,7 +32,8 @@ pub struct Runtime{
     pub seed_root:Option<PathBuf>,
     export_transitions:export_source::ExportTransitions,
     pub display:display_cache::Store,
-    models:Mutex<ImageModels>,
+    models:Arc<Mutex<ImageModels>>,
+    idle_ocr: ocr_residency::Deadline,
     pub engine:crate::translate::local_engine::LocalEngine,
     pub translation_models: Arc<crate::translate::session::ModelSession>,
 }
@@ -46,6 +47,7 @@ pub struct ProcessOptions<'a>{
     pub expected_page: Option<PageVersion<'a>>,
     pub unit:&'a str,pub batch_size:usize,pub retry:bool,
     pub reuse_ocr: bool,
+    pub interactive_remote: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -186,7 +188,8 @@ impl Runtime{
         if let Some(seed)=&seed_root {ensure!(!sr.root.starts_with(seed)&&!seed.starts_with(&sr.root),"增强缓存与稳定版缓存不能重叠");}
         let cache_policy=crate::store::cache_policy::Manager::new(&sr.root,&assets_root,&cache_root)?;
         Ok(Self{sr,cache_policy,cache_root,seed_root,export_transitions:Default::default(),display:display_cache::Store{root:assets_root,weights:weights.to_owned()},
-            models:Mutex::new(ImageModels::new(python,worker,weights)?),
+            models:Arc::new(Mutex::new(ImageModels::new(python,worker,weights)?)),
+            idle_ocr: tokio::sync::watch::channel(None).0,
             translation_models: Arc::default(),
             engine:crate::translate::local_engine::LocalEngine::new(ollama,weights.join("ollama"))})
     }
@@ -237,7 +240,7 @@ impl Runtime{
     async fn recognize_blocks(&self, original: &Path, effective: &Path) -> Result<Value> {
         let canvas = page_source::enhanced_ocr_canvas(original, effective)?;
         let image = if canvas.is_some() { effective } else { original };
-        let raw = self.models.lock().await.ocr(image).await?;
+        let raw = self.ocr_models().await.ocr(image).await?;
         let mut page = ocr::assemble(&raw)?;
         if let Some(size) = canvas {
             page_source::rebase_ocr(&mut page, size)?;
@@ -275,7 +278,7 @@ impl Runtime{
         } else { None };
         let (opened_page, snapshot) = target.map(|(_, version)| version.open(source, cache)).transpose()?.unzip();
         let input = snapshot.as_ref().map_or(source, |file| file.path());
-        let (effective, warning) = match self.sr.prepare(input, settings).await {
+        let (effective, warning) = match self.prepare_image(input, settings).await {
             Ok(image) => (image, None),
             Err(error) => {
                 let warning = service.safe_error(error);
@@ -335,7 +338,7 @@ impl Runtime{
         // The observer owns checkpointing for the destination selected above.
         checkpoints.save(&page)?;
         if options.operation != "ocr" {
-            self.translate_with_ocr_policy(options.reuse_ocr && fresh_ocr, async {
+            let translate = async {
                 if array(&page["blocks"]).iter().any(|b| !keeps_original(b) && !crate::page::mask::ocr_review::suppressed(b)) {
                     if options.mode == "vision" {
                         vision::translate_with_images(&mut page,&effective,layout_image,options.previous_image,
@@ -346,7 +349,13 @@ impl Runtime{
                     }
                 }
                 Ok(())
-            }).await?;
+            };
+            if options.interactive_remote {
+                self.finish_interactive_ocr().await?;
+                translate.await?;
+            } else {
+                self.translate_with_ocr_policy(options.reuse_ocr && fresh_ocr, translate).await?;
+            }
         }
         if let Some((id, version)) = target {
             let block = array(&page["blocks"]).iter().find(|b| b["id"] == id).context("重译目标已丢失")?;
@@ -400,7 +409,7 @@ impl Runtime{
     pub async fn chapter_export_page(&self, source: &Path, mode: &str,
         settings: &crate::super_resolution::Settings, session: &str, expected: Option<&str>) -> Result<Value> {
         if let Some(expected) = expected { self.verify_export(source, mode, settings, session, expected)?; }
-        let effective = self.sr.prepare(source, settings).await?;
+        let effective = self.prepare_image(source, settings).await?;
         let (mut snapshot, loaded_fingerprint) = match expected {
             Some(expected) => {
                 let (snapshot, proof) = self.load_confirmed_export(source, &effective, mode, settings, session, expected).await?;
@@ -498,7 +507,35 @@ impl Runtime{
     pub async fn maintain_cache(&self) {
         if let Err(error)=self.cache_policy.maintain().await { eprintln!("缓存清理未完成：{error}"); }
     }
-    pub async fn release_ocr(&self)->Result<()>{self.models.lock().await.release_ocr().await}
+    async fn ocr_models(&self) -> tokio::sync::MutexGuard<'_, ImageModels> {
+        let models = self.models.lock().await;
+        self.idle_ocr.send_replace(None);
+        models
+    }
+
+    pub fn monitor_idle_ocr(&self) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(ocr_residency::monitor(self.models.clone(), self.idle_ocr.clone()))
+    }
+
+    pub async fn finish_interactive_ocr(&self) -> Result<()> {
+        let mut models = self.ocr_models().await;
+        if models.can_retain_ocr() && ocr_residency::normal_memory_pressure() {
+            ocr_residency::arm(&self.idle_ocr);
+            Ok(())
+        } else {
+            models.release_ocr().await
+        }
+    }
+
+    pub async fn release_ocr(&self) -> Result<()> {
+        self.ocr_models().await.release_ocr().await
+    }
+
+    pub async fn prepare_image(&self, source: &Path, settings: &crate::super_resolution::Settings) -> Result<PathBuf> {
+        if settings.engine != "off" { self.release_ocr().await?; }
+        self.sr.prepare(source, settings).await
+    }
+
 
     async fn translate_with_ocr_policy(&self, reuse: bool, translation: impl Future<Output = Result<()>>) -> Result<()> {
         tokio::pin!(translation);
@@ -528,6 +565,38 @@ mod tests {
         std::fs::write(&worker, "")?;
         Runtime::new(&root.join("pages"), &root.join("display"), None,
             Path::new("python3"), &worker, root, None)
+    }
+
+    #[tokio::test]
+    async fn new_ocr_invalidates_old_deadline_under_model_lock() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let runtime = isolated_runtime(temp.path())?;
+        let image = temp.path().join("input.png");
+        std::fs::write(&image, b"test input")?;
+        std::fs::write(temp.path().join("core/python/model_worker.py"), r#"
+import json, pathlib, sys
+log = pathlib.Path(sys.argv[sys.argv.index('--weights') + 1]) / 'releases'
+for line in sys.stdin:
+    req = json.loads(line)
+    if req['op'] == 'release_ocr':
+        with log.open('a') as f: print('release', file=f)
+    print(json.dumps({'id':req['id'], 'ok':True, 'result':{'protocol':1}}), flush=True)
+    if req['op'] == 'shutdown': break
+"#)?;
+        runtime.ocr_models().await.ocr(&image).await?;
+        runtime.idle_ocr.send_replace(Some(tokio::time::Instant::now()));
+        // A new recognition cancels even an expired deadline awaiting the lock.
+        runtime.ocr_models().await.ocr(&image).await?;
+        assert!(runtime.idle_ocr.borrow().is_none());
+        let monitor = runtime.monitor_idle_ocr();
+        let mut changes = runtime.idle_ocr.subscribe();
+        runtime.idle_ocr.send_replace(Some(tokio::time::Instant::now()));
+        drop(tokio::time::timeout(std::time::Duration::from_secs(2), changes.wait_for(Option::is_none)).await??);
+        assert!(!runtime.models.lock().await.can_retain_ocr());
+        assert_eq!(std::fs::read_to_string(temp.path().join("releases"))?, "release\n");
+        monitor.abort();
+        runtime.close().await?;
+        Ok(())
     }
 
     #[tokio::test]
@@ -719,7 +788,7 @@ for line in sys.stdin:
         let cache = runtime.cache_for(&image, "text")?;
         let service = TranslationService::new("ollama", None, None)?;
         let options = ProcessOptions { operation:"ocr", mode:"text", model:"unused", block_id:None,
-            previous_image:None, expected_page:None, unit:"blocks", batch_size:8, retry:false, reuse_ocr:false };
+            previous_image:None, expected_page:None, unit:"blocks", batch_size:8, retry:false, interactive_remote:false, reuse_ocr:false };
         let vision_cache = runtime.cache_for(&image, "vision")?;
         for invalid in [
             json!("invalid page"),
@@ -758,7 +827,7 @@ for line in sys.stdin:
             let revision = format!("{:x}", Sha256::digest(std::fs::read(&cache)?));
             let options = ProcessOptions { operation:"translate", mode:"text", model:"unused", block_id:Some("1"),
                 previous_image:None, expected_page:Some(PageVersion { cache:&cache, revision:&revision }),
-                unit:"blocks", batch_size:8, retry:true, reuse_ocr:false };
+                unit:"blocks", batch_size:8, retry:true, interactive_remote:false, reuse_ocr:false };
             let mut observer = pipeline::FileObserver { destination:&cache, status:None, metrics:None };
             let guard = runtime.cache_policy.lock_page(&cache).await?;
             let settings = crate::super_resolution::Settings::default();
@@ -800,7 +869,7 @@ for line in sys.stdin:
             persistence::atomic_json(&cache, &page)?;
             let mut writer = pipeline::FileObserver { destination: &cache, status: None, metrics: None };
             let mut options = ProcessOptions { operation: "ocr", mode, model: "unused", block_id: None,
-                previous_image: None, expected_page: None, unit: "blocks", batch_size: 8, retry: false, reuse_ocr: false };
+                previous_image: None, expected_page: None, unit: "blocks", batch_size: 8, retry: false, interactive_remote: false, reuse_ocr: false };
             runtime.process_page(&image, &Default::default(), &cache, &options, &service, &mut writer).await?;
             let before = std::fs::read(&cache)?;
             options.operation = "translate";

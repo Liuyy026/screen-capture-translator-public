@@ -1,20 +1,90 @@
+from contextlib import redirect_stderr
+from io import StringIO
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
-from model_worker import Models, confirm_clipped_voicing, detect_page, recover_truncated_column
+if __package__:
+    from .model_worker import Models, confirm_clipped_voicing, detect_page, recover_truncated_column
+else:
+    from model_worker import Models, confirm_clipped_voicing, detect_page, recover_truncated_column
 
 
 class ModelWorkerTests(unittest.TestCase):
+    def test_detector_uses_mps_only_when_requested_and_available(self):
+        from comic_text_detector import inference
+        import torch
+
+        cases = [
+            (None, True, False, ['cpu']),
+            ('mps', False, False, ['cpu']),
+            ('mps', True, False, ['mps']),
+            ('mps', True, True, ['mps', 'cpu']),
+        ]
+        for requested, available, fails, devices in cases:
+            with self.subTest(requested=requested, available=available, fails=fails), \
+                    tempfile.TemporaryDirectory() as directory, patch.dict(os.environ), \
+                    patch.object(torch.backends.mps, 'is_available', return_value=available), \
+                    patch.object(inference, 'TextDetector') as detector, redirect_stderr(StringIO()) as logs:
+                os.environ.pop('KOMA_MODEL_DEVICE', None)
+                if requested:
+                    os.environ['KOMA_MODEL_DEVICE'] = requested
+                weights = Path(directory).resolve()/'comictextdetector.pt'
+                weights.touch()
+                models = Models(directory, directory)
+                if fails:
+                    detector.side_effect = [RuntimeError('MPS initialization failed'), detector.return_value]
+                self.assertIs(models.detector(), detector.return_value)
+                self.assertIs(models.detector(), detector.return_value)
+                self.assertEqual(detector.call_args_list, [call(model_path=str(weights), input_size=1024,
+                                                                 device=device, act='leaky') for device in devices])
+                self.assertEqual('retrying on CPU' in logs.getvalue(), fails)
+
+    def test_lama_moves_inputs_to_the_device_where_initialization_succeeded(self):
+        import numpy as np
+        import torch
+
+        for devices in [['mps'], ['mps', 'cpu']]:
+            with self.subTest(devices=devices), tempfile.TemporaryDirectory() as directory, \
+                    patch.dict(os.environ, {'KOMA_MODEL_DEVICE': 'mps'}), \
+                    patch.object(torch.backends.mps, 'is_available', return_value=True), \
+                    patch.object(torch.jit, 'load') as load, redirect_stderr(StringIO()):
+                models = Models(directory, directory)
+                image = np.full((8, 8, 3), [22, 66, 77], dtype=np.uint8)
+                mask = np.full((8, 8), 255, dtype=np.uint8)
+                model = Mock(side_effect=lambda image, mask: image)
+                load.return_value.eval.return_value = model
+                if devices[-1] == 'cpu':
+                    load.side_effect = [RuntimeError('MPS initialization failed'), load.return_value]
+                transfers = []
+
+                def record_transfer(tensor, device):
+                    transfers.append((tuple(tensor.shape), device))
+                    return tensor
+
+                with patch.object(torch.Tensor, 'to', record_transfer):
+                    response = models.handle({'op': 'restore', 'output': 'result.bin',
+                                              'image': models.write_array('image.bin', image),
+                                              'mask': models.write_array('mask.bin', mask)})
+
+                weights = str(Path(directory).resolve()/'anime-manga-big-lama.pt')
+                self.assertEqual(load.call_args_list, [call(weights, map_location=device) for device in devices])
+                self.assertEqual(transfers, [((1, 3, 8, 8), devices[-1]), ((1, 1, 8, 8), devices[-1])])
+                np.testing.assert_array_equal(models.read_array(response['image']), image)
+
     def test_lama_rgb_bands_bound_workspace_and_preserve_full_width_convolution(self):
         import torch
-        from lama_inference import BoundedRGBConvolution
         from torch.utils._python_dispatch import TorchDispatchMode
+        if __package__:
+            from .lama_inference import BoundedRGBConvolution
+        else:
+            from lama_inference import BoundedRGBConvolution
 
         shapes = []
 

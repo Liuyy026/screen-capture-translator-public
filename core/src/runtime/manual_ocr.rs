@@ -364,7 +364,7 @@ impl Runtime {
         if request["op"] == "ocr_crop_preview" {
             let bounds = crop_box(&request["box"], width, height)?;
             let crop = original_crop(&color, bounds, width, height)?;
-            let text = self.models.lock().await.ocr_crop(&crop).await?;
+            let text = self.ocr_models().await.ocr_crop(&crop).await?;
             read_page_image(source, cache)?;
             page_snapshot(cache, revision)?;
             return Ok(json!({"source":text, "box":bounds, "revision":revision}));

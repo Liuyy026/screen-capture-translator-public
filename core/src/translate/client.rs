@@ -88,6 +88,14 @@ pub struct TranslationService {
 }
 
 impl TranslationService {
+    pub fn is_remote(&self) -> bool {
+        reqwest::Url::parse(&self.base_url).ok().and_then(|url| {
+            let host = url.host_str()?.trim_matches(['[', ']']);
+            Some(!host.trim_end_matches('.').eq_ignore_ascii_case("localhost")
+                && !host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified()))
+        }).unwrap_or(false)
+    }
+
     pub fn allows_local_start(&self) -> bool {
         self.provider == "ollama" && self.base_url == "http://127.0.0.1:11439" && self.api_key.is_empty()
     }

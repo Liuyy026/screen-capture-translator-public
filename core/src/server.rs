@@ -102,7 +102,7 @@ async fn execute(runtime:&Arc<Runtime>,job:&Job,output:&mpsc::Sender<Value>,disp
             let _activity=runtime.cache_policy.activity().await?;
             let settings:crate::super_resolution::Settings=serde_json::from_value(r.get("super_resolution").cloned().unwrap_or(json!({})))?;
             let source = Path::new(required(r, "image")?);
-            let (effective, warning) = match runtime.sr.prepare(source, &settings).await {
+            let (effective, warning) = match runtime.prepare_image(source, &settings).await {
                 Ok(image) => (image, None),
                 Err(error) => (source.to_owned(), Some(error.to_string())),
             };
@@ -227,9 +227,13 @@ async fn run(runtime:Arc<Runtime>,mut job:Job,output:mpsc::Sender<Value>,registr
             None=>cancelled(&job.id),
         }}
     };
-    // Release owned OCR allocations before another translation job; a cancelled
-    // model call also discards its poisoned channel and private array workspace.
-    if matches!(job.request["op"].as_str(), Some("ocr_crop_preview" | "refresh_page_ocr" | "refresh_chapter_ocr"))
+    let single_process = job.request["op"] == "process" && job.request["operation"] != "enhance"
+        && job.request["images"].as_array().is_some_and(|pages| pages.len() == 1);
+    if matches!(job.request["op"].as_str(), Some("ocr_crop_preview" | "refresh_page_ocr")) || single_process {
+        if let Err(error) = runtime.finish_interactive_ocr().await {
+            eprintln!("清理 OCR 工作进程时发生错误：{error}");
+        }
+    } else if job.request["op"] == "refresh_chapter_ocr"
         || (job.request["op"] == "process" && job.request["operation"] != "enhance") {
         cleanup_ocr(&runtime).await;
     }
@@ -243,6 +247,7 @@ async fn run(runtime:Arc<Runtime>,mut job:Job,output:mpsc::Sender<Value>,registr
 
 pub async fn serve(runtime:Runtime)->Result<()>{
     let runtime=Arc::new(runtime);
+    let idle_monitor = runtime.monitor_idle_ocr();
     runtime.maintain_cache().await;
     let registry:Registry=Arc::new(Mutex::new(HashMap::new()));
     let display_gate=Arc::new(Semaphore::new(1));
@@ -312,8 +317,11 @@ pub async fn serve(runtime:Runtime)->Result<()>{
         if !job.finish_on_shutdown { let _ = job.cancel.send(true); }
     }
     drop(queue);
+    cleanup_ocr(&runtime).await;
     let worker_result = worker.await;
     while tasks.join_next().await.is_some(){}
+    idle_monitor.abort();
+    let _ = idle_monitor.await;
     let unload_error = runtime.translation_models.close().await;
     if let Some(error) = &unload_error { eprintln!("{error}"); }
     let close_result = runtime.close().await;

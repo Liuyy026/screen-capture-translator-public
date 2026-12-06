@@ -196,6 +196,10 @@ impl ImageModels {
         }).await
     }
 
+    pub fn can_retain_ocr(&self) -> bool {
+        self.ocr_requested && self.worker.as_ref().is_some_and(|w| !w.interrupted())
+    }
+
     pub async fn release_ocr(&mut self)->Result<()>{
         self.prepare_request().await?;
         if self.ocr_requested && self.worker.is_some() {

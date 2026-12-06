@@ -42,7 +42,7 @@ impl Queue<'_> {
         let Some((options, service)) = &self.processing else {
             ensure!(self.settings.engine != "off", "请选择超分引擎");
             return Ok(
-                json!({"skipped":self.runtime.sr.prepare(source, &self.settings).await? == source}),
+                json!({"skipped":self.runtime.prepare_image(source, &self.settings).await? == source}),
             );
         };
         let cache = self.runtime.cache_for(source, options.mode)?;
@@ -231,12 +231,14 @@ pub(super) async fn execute(
     let processing = if operation == "enhance" {
         None
     } else {
+        let service = runtime.translation_models.track(service(r)?);
         let options = ProcessOptions {
             operation,
             mode: r["mode"].as_str().unwrap_or("text"),
             model: required(r, "model")?,
             block_id,
             previous_image: None,
+            interactive_remote: images.len() == 1 && service.is_remote(),
             reuse_ocr: false,
             expected_page: r["cache"].as_str().zip(r["revision"].as_str()).map(
                 |(cache, revision)| PageVersion {
@@ -248,7 +250,7 @@ pub(super) async fn execute(
             batch_size: r["batch_size"].as_u64().unwrap_or(8) as usize,
             retry,
         };
-        Some((options, runtime.translation_models.track(service(r)?)))
+        Some((options, service))
     };
     Queue {
         runtime,

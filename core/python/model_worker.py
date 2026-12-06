@@ -152,6 +152,7 @@ class Models:
         self.workspace = Path(workspace).resolve(strict=True)
         self.weights = Path(weights).resolve(strict=True)
         self.loaded = {}
+        self.use_mps = os.environ.get('KOMA_MODEL_DEVICE') == 'mps'
         # This child is an installed-weights inference adapter, never a model
         # downloader. Set before importing transformers/huggingface/torch.
         os.environ['HF_HUB_OFFLINE'] = '1'
@@ -160,6 +161,16 @@ class Models:
         os.environ.setdefault('HF_HOME', str(self.weights/'huggingface'))
         os.environ.setdefault('PYTORCH_ENABLE_MPS_FALLBACK', '1')
         os.environ.setdefault('TOKENIZERS_PARALLELISM', 'false')
+
+    def load_with_device(self, name, load):
+        import torch
+
+        if self.use_mps and torch.backends.mps.is_available():
+            try:
+                return load('mps'), 'mps'
+            except Exception as exc:
+                print(f'{name} MPS initialization failed, retrying on CPU: {exc}', file=sys.stderr, flush=True)
+        return load('cpu'), 'cpu'
 
     def path(self, value):
         path = (self.workspace / value).resolve()
@@ -191,13 +202,15 @@ class Models:
 
     def detector(self):
         if 'detector' not in self.loaded:
-            if not (self.weights/'comictextdetector.pt').is_file():
+            model_path = self.weights/'comictextdetector.pt'
+            if not model_path.is_file():
                 raise FileNotFoundError('Installed text detector is missing')
             import torch
             from comic_text_detector.inference import TextDetector
             torch.set_num_threads(4)
-            self.loaded['detector'] = TextDetector(model_path=str(self.weights/'comictextdetector.pt'),
-                                                   input_size=1024, device='cpu', act='leaky')
+            detector, _ = self.load_with_device('Text detector', lambda device: TextDetector(
+                model_path=str(model_path), input_size=1024, device=device, act='leaky'))
+            self.loaded['detector'] = detector
         return self.loaded['detector']
 
     def recognizer(self):
@@ -256,10 +269,16 @@ class Models:
         import cv2
         import numpy as np
         import torch
-        from lama_inference import BoundedRGBConvolution
+        if __package__:
+            from .lama_inference import BoundedRGBConvolution
+        else:
+            from lama_inference import BoundedRGBConvolution
         torch.set_num_threads(4)
         if 'lama' not in self.loaded:
-            self.loaded['lama'] = torch.jit.load(str(self.weights/'anime-manga-big-lama.pt'), map_location='cpu').eval()
+            model_path = str(self.weights/'anime-manga-big-lama.pt')
+            self.loaded['lama'] = self.load_with_device('LaMa', lambda device: torch.jit.load(
+                model_path, map_location=device).eval())
+        model, device = self.loaded['lama']
         image = self.read_array(request['image'])
         mask = self.read_array(request['mask'])
         if mask.ndim != 2 or image.shape[:2] != mask.shape:
@@ -274,10 +293,10 @@ class Models:
         h, w = mask.shape
         rgb = cv2.copyMakeBorder(rgb, 0, (-h) % 8, 0, (-w) % 8, cv2.BORDER_REFLECT)
         mask = cv2.copyMakeBorder(mask, 0, (-h) % 8, 0, (-w) % 8, cv2.BORDER_CONSTANT)
-        values = torch.from_numpy(rgb.transpose(2, 0, 1).copy()).unsqueeze(0).float()/255
-        selection = torch.from_numpy((mask > 0).astype(np.float32)).unsqueeze(0).unsqueeze(0)
+        values = (torch.from_numpy(rgb.transpose(2, 0, 1).copy()).unsqueeze(0).float()/255).to(device)
+        selection = torch.from_numpy((mask > 0).astype(np.float32)).unsqueeze(0).unsqueeze(0).to(device)
         with torch.inference_mode(), BoundedRGBConvolution():
-            result = self.loaded['lama'](values, selection)[0].permute(1, 2, 0).cpu().numpy()
+            result = model(values, selection)[0].permute(1, 2, 0).cpu().numpy()
         result = np.clip(result[:h, :w]*255, 0, 255).astype(np.uint8)
         if factor < 1:
             result = cv2.resize(result, (width, height), interpolation=cv2.INTER_CUBIC)

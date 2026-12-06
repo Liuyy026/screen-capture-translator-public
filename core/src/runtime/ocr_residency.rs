@@ -1,5 +1,45 @@
 //! A short, sequential OCR reuse window for chapter translation.
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
+use tokio::{sync::{watch, Mutex}, time::Instant};
+use crate::models::images::ImageModels;
+
+const IDLE_WINDOW: Duration = Duration::from_secs(25);
+
+pub(super) type Deadline = watch::Sender<Option<Instant>>;
+
+pub(super) fn arm(timer: &Deadline) {
+    timer.send_replace(Some(Instant::now() + IDLE_WINDOW));
+}
+
+async fn wait_until_idle(deadline: Instant, normal: impl Fn() -> bool) {
+    while normal() && Instant::now() < deadline {
+        tokio::time::sleep_until(deadline.min(Instant::now() + Duration::from_secs(1))).await;
+    }
+}
+
+pub(super) async fn monitor(models: Arc<Mutex<ImageModels>>, timer: Deadline) {
+    let mut changes = timer.subscribe();
+    loop {
+        let deadline = *changes.borrow_and_update();
+        if let Some(deadline) = deadline {
+            tokio::select! {
+                biased;
+                _ = changes.changed() => continue,
+                () = wait_until_idle(deadline, normal_memory_pressure) => {}
+            }
+            let mut models = models.lock().await;
+            // OCR start, explicit release and timer expiry serialize on this lock.
+            if *timer.borrow() == Some(deadline) {
+                timer.send_replace(None);
+                if let Err(error) = models.release_ocr().await {
+                    eprintln!("闲置 OCR 释放失败：{error}");
+                }
+            }
+        } else {
+            let _ = changes.changed().await;
+        }
+    }
+}
 
 const PAGES_PER_BATCH: usize = 4;
 const MAX_TRANSLATION_WAIT: Duration = Duration::from_secs(60);
@@ -44,6 +84,14 @@ pub(super) async fn wait_for_release() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn idle_wait_ends_on_either_pressure_or_deadline() {
+        let now = Instant::now();
+        tokio::time::timeout(Duration::from_secs(1), wait_until_idle(now + IDLE_WINDOW, || false)).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), wait_until_idle(now, || true)).await.unwrap();
+        assert!(tokio::time::timeout(Duration::from_millis(2), wait_until_idle(now + IDLE_WINDOW, || true)).await.is_err());
+    }
 
     #[test]
     fn releases_at_batch_boundaries_and_on_last_page() {

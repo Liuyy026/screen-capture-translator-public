@@ -287,7 +287,7 @@ impl Runtime {
         cache: &Path,
         settings: &Settings,
     ) -> Result<(Value, PathBuf, Option<String>)> {
-        let (effective, warning) = match self.sr.prepare(input, settings).await {
+        let (effective, warning) = match self.prepare_image(input, settings).await {
             Ok(path) => (path, None),
             Err(error) => (input.to_owned(), Some(error.to_string())),
         };
@@ -751,7 +751,7 @@ for line in sys.stdin:
                 unit: "dialogues",
                 batch_size: 1,
                 retry: false,
-                reuse_ocr: false,
+                interactive_remote: false, reuse_ocr: false,
             };
             let mut writer = crate::translate::pipeline::FileObserver {
                 destination: &cache,
