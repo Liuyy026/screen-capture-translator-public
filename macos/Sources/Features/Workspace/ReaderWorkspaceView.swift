@@ -17,6 +17,14 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
     @ViewState private var reviewTarget: ExportReviewTarget?
     @ViewState private var cropZoom: ReaderCropZoom?
     @ViewState private var pageCachePrompt: PageCachePrompt?
+    @ViewState private var inspectingChapterCache = false
+    @ViewState private var chapterCacheRelease: ChapterCacheRelease?
+
+    private struct ChapterCacheRelease: Identifiable {
+        let id = UUID()
+        let target: Reader.ChapterCacheTarget
+        let report: NativeChapterCacheReport
+    }
 
     private struct InspectorDrag {
         let initialWidth: CGFloat
@@ -25,13 +33,14 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
 
     private enum PageCachePrompt {
         case unsavedDrafts
+        case unsavedChapterDrafts
         case unsavedReviewDraft
         case confirm(Reader.PageCacheChange)
         case confirmChapter(Reader.ChapterCacheRefresh)
 
         var title: String {
             switch self {
-            case .unsavedDrafts, .unsavedReviewDraft: "先处理未保存的修改"
+            case .unsavedDrafts, .unsavedReviewDraft, .unsavedChapterDrafts: "先处理未保存的修改"
             case .confirm(let change): change.kind == .refresh ? "重新识别本页？" : "恢复上一版缓存？"
             case .confirmChapter: "重新识别整章？"
             }
@@ -41,6 +50,8 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
             switch self {
             case .unsavedDrafts:
                 return "当前页有未保存的对白修改。请先保存或撤销，再操作缓存。"
+            case .unsavedChapterDrafts:
+                return "本章有未保存的对白修改。请先保存或撤销这些修改，再释放识别缓存。"
             case .unsavedReviewDraft:
                 return "进入整章校对会跳到有疑点的对白。请先在对白栏保存或撤销当前页的草稿。"
             case .confirmChapter(let refresh):
@@ -92,6 +103,18 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
             ReaderExportOptionsView(reader: reader) { pendingExportTarget = $0 }
         }
         .sheet(isPresented: $showsChapterTypography) { ReaderChapterTypographyEditor(reader: reader) }
+        .sheet(item: $chapterCacheRelease) { release in
+            ReaderChapterCacheReleaseView(target: release.target, report: release.report) { modes, clearDisplay in
+                chapterCacheRelease = nil
+                guard workspace.unsavedDraftCaches.isDisjoint(with: release.report.cachePaths) else {
+                    pageCachePrompt = .unsavedChapterDrafts
+                    return
+                }
+                reader.clearChapterCache(release.target, inspection: release.report, modes: modes,
+                                         clearDisplay: clearDisplay, protectedCaches: workspace.unsavedDraftCaches,
+                                         didClearCache: workspace.resetDrafts(in:))
+            }
+        }
         .sheet(isPresented: $showsWorkGlossary) {
             if let chapter = reader.glossaryChapter {
                 ReaderGlossaryView(reader: reader, workspace: workspace, chapter: chapter)
@@ -108,7 +131,7 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
             set: { if !$0 { pageCachePrompt = nil } }
         ), presenting: pageCachePrompt) { prompt in
             switch prompt {
-            case .unsavedDrafts, .unsavedReviewDraft:
+            case .unsavedDrafts, .unsavedReviewDraft, .unsavedChapterDrafts:
                 Button("好", role: .cancel) {}
             case .confirm(let change):
                 Button("取消", role: .cancel) {}
@@ -241,26 +264,41 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
         translationToolbarItem
         ToolbarItem(placement: .primaryAction) {
             Menu {
-                Button("圈选补识别", action: reader.beginCrop).disabled(!reader.canBeginCrop)
-                Button("只识别本页日文") { reader.run(operation: "ocr") }
-                Button("重新识别本页…") { promptForPageCacheChange(.refresh) }
-                    .disabled(reader.pageCacheChange(.refresh) == nil)
-                    .accessibilityIdentifier("refresh-page-ocr")
-                if reader.hasPageCacheBackup {
-                    Button("恢复上一版缓存…") { promptForPageCacheChange(.restore) }
-                        .disabled(reader.pageCacheChange(.restore) == nil)
-                        .accessibilityIdentifier("restore-page-cache")
+                Section("本页") {
+                    Button("圈选补识别", systemImage: "viewfinder", action: reader.beginCrop)
+                        .disabled(!reader.canBeginCrop)
+                    Button("只识别本页日文", systemImage: "text.viewfinder") { reader.run(operation: "ocr") }
+                    Button("重新识别本页…", systemImage: "arrow.clockwise") { promptForPageCacheChange(.refresh) }
+                        .disabled(reader.pageCacheChange(.refresh) == nil)
+                        .accessibilityIdentifier("refresh-page-ocr")
+                    if reader.hasPageCacheBackup {
+                        Button("恢复上一版缓存…", systemImage: "arrow.uturn.backward") { promptForPageCacheChange(.restore) }
+                            .disabled(reader.pageCacheChange(.restore) == nil)
+                            .accessibilityIdentifier("restore-page-cache")
+                    }
                 }
-                Button("重新识别整章…") {
-                    if let refresh = reader.chapterCacheRefresh { pageCachePrompt = .confirmChapter(refresh) }
-                }.disabled(reader.chapterCacheRefresh == nil)
-                    .accessibilityIdentifier("refresh-chapter-ocr")
-                Button("翻译整个文件夹") { reader.run(batch: true) }.disabled(!reader.engineReady)
-                Button("本作译名…") { showsWorkGlossary = true }
-                    .accessibilityIdentifier("work-glossary")
-                Button("章节排版默认…") { showsChapterTypography = true }
-                    .disabled(reader.selected == nil)
-                    .accessibilityIdentifier("chapter-typography")
+                Section("整章") {
+                    Button("翻译整个文件夹", systemImage: "character.bubble") { reader.run(batch: true) }
+                        .disabled(!reader.engineReady)
+                    Button("重新识别整章…", systemImage: "arrow.triangle.2.circlepath") {
+                        if let refresh = reader.chapterCacheRefresh { pageCachePrompt = .confirmChapter(refresh) }
+                    }.disabled(reader.chapterCacheRefresh == nil)
+                        .accessibilityIdentifier("refresh-chapter-ocr")
+                }
+                Section("本作与排版") {
+                    Button("本作译名…", systemImage: "character.book.closed") { showsWorkGlossary = true }
+                        .accessibilityIdentifier("work-glossary")
+                    Button("章节排版默认…", systemImage: "textformat.size") { showsChapterTypography = true }
+                        .disabled(reader.selected == nil)
+                        .accessibilityIdentifier("chapter-typography")
+                }
+                Section {
+                    Button(role: .destructive, action: inspectChapterCacheForRelease) {
+                        Label("释放本章识别缓存…", systemImage: "trash")
+                    }
+                    .disabled(reader.chapterCacheTarget == nil || inspectingChapterCache)
+                    .accessibilityIdentifier("clear-chapter-cache")
+                }
             } label: { Image(systemName: "ellipsis") }
                 .disabled(reader.selected == nil || working || reader.openingFolder || cropping)
                 .help("更多处理操作").accessibilityIdentifier("more-processing")
@@ -270,6 +308,35 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
     private func promptForPageCacheChange(_ kind: Reader.PageCacheChange.Kind) {
         guard let change = reader.pageCacheChange(kind) else { return }
         pageCachePrompt = workspace.hasUnsavedDrafts(in: change.cache.path) ? .unsavedDrafts : .confirm(change)
+    }
+
+    private func inspectChapterCacheForRelease() {
+        guard let target = reader.chapterCacheTarget, !inspectingChapterCache else { return }
+        if let cache = reader.editCacheIdentity, workspace.hasUnsavedDrafts(in: cache) {
+            pageCachePrompt = .unsavedChapterDrafts
+            return
+        }
+        inspectingChapterCache = true
+        let previousMessage = reader.message
+        let inspectingMessage = "正在检查「\(target.folder)」的识别缓存…"
+        reader.message = inspectingMessage
+        Task {
+            defer {
+                inspectingChapterCache = false
+                if reader.message == inspectingMessage { reader.message = previousMessage }
+            }
+            do {
+                let report = try await reader.inspectChapterCache(target)
+                guard reader.chapterCacheTarget == target else { return }
+                guard workspace.unsavedDraftCaches.isDisjoint(with: report.cachePaths) else {
+                    pageCachePrompt = .unsavedChapterDrafts
+                    return
+                }
+                chapterCacheRelease = ChapterCacheRelease(target: target, report: report)
+            } catch {
+                if reader.chapterCacheTarget == target { reader.error = "无法检查本章缓存：\(error.localizedDescription)" }
+            }
+        }
     }
 
     private func canLeaveDialogue() -> Bool {
@@ -319,7 +386,7 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
             if working && !cropping {
                 Button { reader.cancel() } label: {
                     Label(reader.exportingChapter ? "停止导出" : "停止处理", systemImage: "stop.fill").frame(width: 102)
-                }.accessibilityIdentifier("stop-processing")
+                }.disabled(reader.clearingChapterCache).accessibilityIdentifier("stop-processing")
             } else {
                 Button { reader.run() } label: {
                     Label("识别并翻译", systemImage: "character.bubble").frame(width: 102)
@@ -372,7 +439,7 @@ private typealias ViewState<Value> = SwiftUI.State<Value>
 
     private var blocksReadingShortcuts: Bool {
         cropping || reader.showConnectionSettings || workspace.showsExportOptions || showsChapterTypography
-            || showsWorkGlossary || showsChapterReview || pageCachePrompt != nil || workspace.showsPages
+            || showsWorkGlossary || showsChapterReview || pageCachePrompt != nil || chapterCacheRelease != nil || workspace.showsPages
             || workspace.showsProcessingSettings || workspace.showsDiagnostics || workspace.showsExportOmissions
     }
 

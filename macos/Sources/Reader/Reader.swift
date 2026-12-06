@@ -28,7 +28,10 @@ import CryptoKit
         var modeName: String { mode == "vision" ? "视觉辅助" : "普通翻译" }
     }
 
-    @Published var files: [URL] = []
+    @Published var files: [URL] = [] {
+        didSet { chapterCacheGeneration = UUID() }
+    }
+    private(set) var chapterCacheGeneration = UUID()
     @Published var selected: URL? {
         didSet { if selected != oldValue { blockSelection = .awaitingPage } }
     }
@@ -56,6 +59,7 @@ import CryptoKit
     @Published var image: NSImage?
     @Published var folderName = "本地漫画"
     @Published var busy = false
+    @Published var clearingChapterCache = false
     @Published var preparingImage = false
     @Published var message = "打开漫画文件夹，开始阅读"
     @Published var error: String?
@@ -103,7 +107,9 @@ import CryptoKit
     @Published var displayMode = 1
     @Published var zoom = 1.0
     @Published var model = "qwen3:4b"
-    @Published var processingMode = "text"
+    @Published var processingMode = "text" {
+        didSet { if processingMode != oldValue { chapterCacheGeneration = UUID() } }
+    }
     @Published var srEngine = "off"
     @Published var srTarget = Reader.enhancementTargets[0]
     @Published var srAxis = "long_edge"
@@ -346,8 +352,9 @@ import CryptoKit
         readingRegions = nil; readingPreserved = [:]; readingLayoutError = nil
     }
 
-    func reloadPage(updateMessage: Bool = false, useOriginalImage: Bool = false, retryChangedRevision: Bool = true) {
-        guard cropSession == nil else { return }
+    func reloadPage(updateMessage: Bool = false, useOriginalImage: Bool = false,
+                    retryChangedRevision: Bool = true, preserveError: Bool = false) {
+        guard cropSession == nil, !clearingChapterCache else { return }
         pendingExportReview = nil
         pageTask?.cancel()
         pageRequest = UUID()
@@ -401,7 +408,7 @@ import CryptoKit
                 page = nil; cacheURL = nil; pageRevision = nil; layoutImage = nil
                 let detail = "无法读取本页：\(error.localizedDescription)"
                 pageLoadError = detail
-                self.error = detail
+                if !preserveError || self.error == nil { self.error = detail }
                 if updateMessage, !busy, message == loadingMessage { message = "未能读取本页结果" }
             }
         }
@@ -501,6 +508,17 @@ import CryptoKit
             }
         }
         reloadPage()
+    }
+
+    func reloadAfterChapterCacheClear(clearedImages: [URL], changedModes: Set<ChapterCacheMode>) {
+        for image in clearedImages { recordProcessingError(nil, for: image) }
+        if let context = lastExportContext, context.files == files,
+           let mode = ChapterCacheMode(rawValue: context.source.rawValue), changedModes.contains(mode) {
+            lastExportContext = nil
+        }
+        blockSelection = .awaitingPage
+        page = nil; cacheURL = nil; pageRevision = nil
+        reloadPage(preserveError: true)
     }
 
     func recordProcessingError(_ detail: String?, for image: URL) {

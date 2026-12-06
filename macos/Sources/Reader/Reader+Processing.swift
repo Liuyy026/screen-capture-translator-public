@@ -339,6 +339,7 @@ extension Reader {
     }
 
     func cancel() {
+        guard !clearingChapterCache else { return }
         if cropSession != nil { cancelCrop(); return }
         if exportingChapter {
             message = "正在停止导出…"
