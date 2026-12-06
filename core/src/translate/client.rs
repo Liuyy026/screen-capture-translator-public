@@ -1,5 +1,6 @@
 //! Translation transport. Persist endpoint identity only; credentials never
 //! enter request logs, page metadata, or server-error messages.
+mod tuning;
 pub(crate) mod unload;
 
 use anyhow::{Result, anyhow, bail, ensure};
@@ -9,6 +10,7 @@ use reqwest::{
 };
 use serde_json::{Value, json};
 use std::time::Duration;
+use tuning::TranslationTuning;
 
 const INVALID_URL: &str = "服务地址无效：请填写不含账号、密码、查询参数或片段的 HTTP/HTTPS 地址";
 
@@ -81,6 +83,7 @@ pub struct TranslationService {
     pub base_url: String,
     api_key: String,
     client: Client,
+    tuning: TranslationTuning,
     // One service belongs to one process job and its fixed connection/credentials.
     // Explicit model discovery still queries the endpoint on every request.
     confirmed_model: std::sync::Arc<std::sync::OnceLock<String>>,
@@ -99,6 +102,15 @@ impl TranslationService {
     pub fn allows_local_start(&self) -> bool {
         self.provider == "ollama" && self.base_url == "http://127.0.0.1:11439" && self.api_key.is_empty()
     }
+
+    pub(crate) fn batch_concurrency(&self) -> usize {
+        if self.allows_local_start() {
+            1
+        } else {
+            self.tuning.concurrency
+        }
+    }
+
     pub fn new(provider: &str, base_url: Option<&str>, key: Option<&str>) -> Result<Self> {
         let base_url = normalize_base_url(provider, base_url)?;
         let api_key = key
@@ -130,6 +142,7 @@ impl TranslationService {
             base_url,
             api_key,
             client,
+            tuning: TranslationTuning::from_env(|name| std::env::var(name).ok()),
             confirmed_model: Default::default(),
             session: None,
         })
@@ -236,11 +249,14 @@ impl TranslationService {
     }
 
     pub fn translation_payload(&self, model: &str, messages: Value, schema: Value) -> Value {
+        let temperature = self.tuning.temperature;
+        let max_tokens = self.tuning.max_tokens;
         if self.provider == "ollama" {
+            let num_ctx = self.tuning.num_ctx(&messages);
             json!({"model":model,"messages":messages,"stream":false,"think":false,"keep_alive":"5m","format":schema,
-                "options":{"temperature":0.15,"num_ctx":4096,"num_predict":2048}})
+                "options":{"temperature":temperature,"num_ctx":num_ctx,"num_predict":max_tokens}})
         } else {
-            json!({"model":model,"messages":messages,"stream":false,"temperature":0.15,"max_tokens":2048,
+            json!({"model":model,"messages":messages,"stream":false,"temperature":temperature,"max_tokens":max_tokens,
                 "response_format":{"type":"json_schema","json_schema":{"name":"translation","schema":schema,"strict":true}},
                 "chat_template_kwargs":{"enable_thinking":false}})
         }
@@ -366,6 +382,7 @@ pub async fn probe(request: &Value) -> Result<Value> {
                 request["context"].clone(),
                 &ids,
                 crate::compat::truth(&request["dialogue"]),
+                &[],
                 &[],
             ))
         }

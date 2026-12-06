@@ -61,7 +61,7 @@ impl Queue<'_> {
         let mut options = *options;
         options.operation = stage;
         options = options.for_queue_page(index, self.images.len(), &self.settings.engine);
-        if options.mode == "vision" && matches!(stage, "both" | "translate") {
+        if matches!(stage, "both" | "translate") {
             options.previous_image =
                 previous_for_page(&self.job.request, image, self.images.len())?;
         }

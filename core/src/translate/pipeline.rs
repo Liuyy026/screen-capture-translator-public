@@ -7,6 +7,7 @@ use crate::page::layout::structure;
 use crate::store::persistence::{append_metric, atomic_json};
 use crate::translate::protocol;
 use anyhow::{Result, bail, ensure};
+use futures_util::{stream::FuturesOrdered, StreamExt};
 use serde_json::{Map, Value, json};
 use std::{
     collections::{HashMap, HashSet},
@@ -26,6 +27,7 @@ pub trait Observer {
     /// Original image for work lookup and metrics, even when inference or
     /// layout uses an enhanced image or a temporary retry snapshot.
     fn source_image(&self) -> Option<&Path> { None }
+    fn previous_dialogue(&self) -> &[String] { &[] }
     fn progress(&mut self, message: &str) -> Result<()>;
     fn save(&mut self, page: &Value) -> Result<()>;
     fn metrics(&mut self, event: &Value) -> Result<()>;
@@ -291,11 +293,70 @@ pub(super) fn finish_config(page: &mut Value, config: &Value, page_changed: bool
     changed
 }
 
+struct BatchRequest {
+    ids: Vec<String>,
+    sources: Value,
+    glossary: Vec<crate::translate::glossary::Entry>,
+    payload: Value,
+}
+
+fn prepare_batch(
+    page: &Value, ordered: &[usize], indices: &[usize], dialogue_index: Option<usize>,
+    service: &TranslationService, options: &Options<'_>, observer: &impl Observer,
+) -> Result<BatchRequest> {
+    let members = || indices.iter().map(|&i| &page["blocks"][i]);
+    let dialogue = dialogue_index.map(|i| &page["dialogues"][i]);
+    let (ids, sources, context) = if let Some(d) = dialogue {
+        let id = text(&d["id"]);
+        (
+            vec![id.clone()],
+            json!({id.clone():d["source"]}),
+            json!([{"id":id,"ja":d["source"]}]),
+        )
+    } else {
+        let ids: Vec<_> = members().map(|b| text(&b["id"])).collect();
+        let sources: Map<_, _> = members()
+            .map(|b| (text(&b["id"]), b["source"].clone()))
+            .collect();
+        let positions: Vec<_> = indices
+            .iter()
+            .map(|i| ordered.iter().position(|v| v == i).unwrap())
+            .collect();
+        let start = positions.iter().min().unwrap().saturating_sub(4);
+        let end = (positions.iter().max().unwrap() + 5).min(ordered.len());
+        let context: Vec<_> = ordered[start..end]
+            .iter()
+            .map(|&i| &page["blocks"][i])
+            .filter(|b| !keeps_original(b) && !crate::page::mask::ocr_review::suppressed(b) && b["overlay"] != "skip" && b["text_kind"] != "noise")
+            .map(|b| json!({"id":text(&b["id"]),"ja":b["source"]}))
+            .collect();
+        (ids, Value::Object(sources), json!(context))
+    };
+    let glossary = protocol::glossary_for_targets(
+        observer.source_image().or(options.image), members(),
+    )?;
+    let payload = protocol::block_payload(
+        service, options.model, context, &ids, dialogue.is_some(), &glossary,
+        observer.previous_dialogue(),
+    );
+    Ok(BatchRequest { ids, sources, glossary, payload })
+}
+
 pub async fn translate(
     current_page: &mut Value,
     service: &TranslationService,
     options: &Options<'_>,
     observer: &mut impl Observer,
+) -> Result<()> {
+    translate_with_concurrency(current_page, service, options, observer, service.batch_concurrency()).await
+}
+
+async fn translate_with_concurrency(
+    current_page: &mut Value,
+    service: &TranslationService,
+    options: &Options<'_>,
+    observer: &mut impl Observer,
+    concurrency: usize,
 ) -> Result<()> {
     ensure!(
         ["blocks", "dialogues"].contains(&options.unit),
@@ -403,53 +464,38 @@ pub async fn translate(
     }
     *current_page = prepared;
     let page = current_page;
-    for (job_index, (indices, dialogue_index)) in jobs.iter().enumerate() {
-        let members: Vec<_> = indices.iter().map(|&i| page["blocks"][i].clone()).collect();
+    // Only this page future owns the requests. Dropping it also drops pending HTTP
+    // operations, including a later response waiting for its turn to checkpoint.
+    let mut requests = FuturesOrdered::new();
+    let mut to_submit = jobs.iter().enumerate();
+    let mut preparation_failed = false;
+    for (indices, dialogue_index) in &jobs {
+        while !preparation_failed && requests.len() < concurrency {
+            let Some((index, (target_indices, target_dialogue))) = to_submit.next() else { break };
+            let batch = observer.progress(&format!("正在翻译第 {} / {} 组…", index + 1, jobs.len()))
+                .and_then(|()| prepare_batch(page, &ordered, target_indices, *target_dialogue, service, options, observer));
+            // A later preparation error must not skip an earlier batch's checkpoint.
+            preparation_failed = batch.is_err();
+            requests.push_back(async move {
+                let batch = batch?;
+                let started = Instant::now();
+                let response = service.chat(&batch.payload).await;
+                Ok::<_, anyhow::Error>((batch, response, started.elapsed()))
+            });
+        }
+        let (BatchRequest { ids, sources, glossary, .. }, response, elapsed) =
+            requests.next().await.expect("each batch was submitted")?;
         let dialogue = dialogue_index.map(|i| page["dialogues"][i].clone());
-        let (ids, sources, context) = if let Some(d) = &dialogue {
-            let id = text(&d["id"]);
-            (
-                vec![id.clone()],
-                json!({id.clone():d["source"]}),
-                json!([{"id":id,"ja":d["source"]}]),
-            )
+        let members: Vec<_> = if dialogue.is_some() {
+            indices.iter().map(|&i| page["blocks"][i].clone()).collect()
         } else {
-            let ids: Vec<_> = members.iter().map(|b| text(&b["id"])).collect();
-            let sources: Map<_, _> = members
-                .iter()
-                .map(|b| (text(&b["id"]), b["source"].clone()))
-                .collect();
-            let positions: Vec<_> = indices
-                .iter()
-                .map(|i| ordered.iter().position(|v| v == i).unwrap())
-                .collect();
-            let start = positions.iter().min().unwrap().saturating_sub(4);
-            let end = (positions.iter().max().unwrap() + 5).min(ordered.len());
-            let context: Vec<_> = ordered[start..end]
-                .iter()
-                .map(|&i| &page["blocks"][i])
-                .filter(|b| !keeps_original(b) && !crate::page::mask::ocr_review::suppressed(b) && b["overlay"] != "skip" && b["text_kind"] != "noise")
-                .map(|b| json!({"id":text(&b["id"]),"ja":b["source"]}))
-                .collect();
-            (ids, Value::Object(sources), json!(context))
+            Vec::new()
         };
-        observer.progress(&format!(
-            "正在翻译第 {} / {} 组…",
-            job_index + 1,
-            jobs.len()
-        ))?;
-        let glossary = protocol::glossary_for_targets(
-            observer.source_image().or(options.image), members.iter(),
-        )?;
-        let payload = protocol::block_payload(
-            service, options.model, context, &ids, dialogue.is_some(), &glossary,
-        );
-        let started = Instant::now();
         let mut event = json!({"model":options.model,"image":observer.source_image().or(options.image).map(|p|p.to_string_lossy().into_owned()).unwrap_or_default(),
             "batch_ids":ids,"unit":if dialogue.is_some(){"dialogues"}else{"blocks"},"route":service.chat_route(),
             "provider":service.provider,"base_url":service.base_url});
-        let outcome: Result<()> = async {
-            let response = service.chat(&payload).await?;
+        let outcome: Result<()> = (|| {
+            let response = response?;
             for key in [
                 "prompt_eval_count",
                 "prompt_eval_duration",
@@ -548,8 +594,7 @@ pub async fn translate(
                 invalidate_dialogues(page, &updated);
             }
             Ok(())
-        }
-        .await;
+        })();
         if let Err(error) = outcome {
             let reason = format!("翻译失败：{}", service.safe_error(error));
             event["error"] = json!(reason);
@@ -564,7 +609,7 @@ pub async fn translate(
                 record_failure(&mut page["blocks"][i], &event["error"]);
             }
         }
-        event["wall_seconds"] = json!(started.elapsed().as_secs_f64());
+        event["wall_seconds"] = json!(elapsed.as_secs_f64());
         observer.metrics(&event)?;
         save_results(page, options.image, observer)?;
     }
@@ -963,3 +1008,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod concurrency_tests;

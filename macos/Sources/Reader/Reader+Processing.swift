@@ -182,7 +182,7 @@ extension Reader {
         values["images"] = images
         if !refreshing { values["operation"] = operation }
         values["super_resolution"] = srSettings
-        if options["mode"] as? String == "vision", operation == "both" || operation == "translate" {
+        if translating {
             let requested = Set(images)
             var previousImages: [String: String] = [:]
             // The chapter starts with a cover. Its image is never used as context.

@@ -100,10 +100,12 @@ struct Checkpoints<'a, O> {
     source: &'a Path,
     single_block: bool,
     temporary_confirmations: bool,
+    previous_dialogue: Vec<String>,
 }
 
 impl<O: Observer> Observer for Checkpoints<'_, O> {
     fn source_image(&self) -> Option<&Path> { Some(self.source) }
+    fn previous_dialogue(&self) -> &[String] { &self.previous_dialogue }
     fn progress(&mut self, message: &str) -> Result<()> { self.observer.progress(message) }
     fn metrics(&mut self, event: &Value) -> Result<()> { self.observer.metrics(event) }
     fn save(&mut self, page: &Value) -> Result<()> {
@@ -334,7 +336,11 @@ impl Runtime{
             block["translation"]=json!("");block["error"]=json!("");block["edited"]=json!(false);
             block.as_object_mut().unwrap().remove("retranslation_error");
         }
-        let mut checkpoints = Checkpoints { observer, source, single_block: target.is_some(), temporary_confirmations };
+        let previous_dialogue = options.previous_image
+            .filter(|_| options.mode == "text" && options.operation != "ocr")
+            .and_then(|p| self.previous_dialogue(p, settings).ok())
+            .unwrap_or_default();
+        let mut checkpoints = Checkpoints { observer, source, single_block: target.is_some(), temporary_confirmations, previous_dialogue };
         // The observer owns checkpointing for the destination selected above.
         checkpoints.save(&page)?;
         if options.operation != "ocr" {

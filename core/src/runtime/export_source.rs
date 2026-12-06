@@ -223,6 +223,19 @@ impl Runtime {
         Ok(Some((page, revision)))
     }
 
+    // Resolve the preceding text page exactly as a reader would, without importing it.
+    pub(super) fn previous_dialogue(&self, image: &Path, settings: &Settings) -> Result<Vec<String>> {
+        let cache = self.cache_for(image, "text")?;
+        let (record, unresolved, _) = self.reader_record(Original::Path(image), None, Some(settings), "text", &cache)?;
+        let Some(record) = record.filter(|r| !r.undecided && unresolved[0].is_none()) else {
+            return Ok(Vec::new());
+        };
+        let mut page = record.page.map_err(anyhow::Error::msg)?;
+        crate::translate::protocol::audit_cache(&mut page, None);
+        structure::sync(&mut page)?;
+        Ok(crate::translate::protocol::recent_dialogue(&page))
+    }
+
     pub(super) fn seed_page(&self, image: &Path, effective: &Path, mode: &str, cache: &Path) -> Result<Option<Value>> {
         let (selected,_,_) = self.reader_record(Original::Path(image),Some(effective),None,mode,cache)?;
         let Some(record) = selected else { return Ok(None) };
@@ -381,6 +394,7 @@ mod tests {
         persistence::atomic_json(&stable, &page)?;
         let settings = Settings { engine: "metalfx".into(), ..Default::default() };
         let before = tree(root)?;
+        assert_eq!(runtime.previous_dialogue(&original, &settings)?, ["人工", "下一页"]);
         let preview = runtime.export_preflight(&original, "text", &settings)?;
         assert_eq!(preview["origin"], "seed");
         assert!(preview["note"].as_str().unwrap().contains("仅识别了手工框选"));
