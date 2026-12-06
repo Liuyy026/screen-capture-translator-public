@@ -200,8 +200,9 @@ class Models:
         if self.use_mps and torch.backends.mps.is_available():
             try:
                 return load('mps'), 'mps'
-            except Exception as exc:
-                print(f'{name} MPS initialization failed, retrying on CPU: {exc}', file=sys.stderr, flush=True)
+            except Exception:
+                print(f'{name} MPS initialization failed, retrying on CPU', file=sys.stderr, flush=True)
+                traceback.print_exc()
         return load('cpu'), 'cpu'
 
     def path(self, value):
@@ -235,7 +236,7 @@ class Models:
             raise WorkerError('INVALID_IMAGE', 'Invalid uint8 array shape')
         size = math.prod(shape)
         if size > MAX_ARRAY_BYTES:
-            raise WorkerError('ARRAY_LIMIT_EXCEEDED', f'Image array requires {size} bytes')
+            raise WorkerError('ARRAY_LIMIT_EXCEEDED', f'Input image array exceeds the {MAX_ARRAY_BYTES}-byte limit')
         path = self.path(value.get('path'))
         try:
             metadata = path.stat()
