@@ -1,10 +1,14 @@
 //! Optional image preparation. The source is immutable; only validated private PNGs are published.
+mod verification;
+#[cfg(test)]
+mod cache_tests;
+
 use anyhow::{Result,ensure,Context};
 use serde::{Deserialize,Serialize};
 use serde_json::{Value,json};
-use sha2::{Digest,Sha256};
-use std::{path::{Path,PathBuf},process::Stdio};
-use opencv::prelude::*;
+use std::{fs, io, path::{Path,PathBuf},process::Stdio};
+use crate::store::{cache_policy, persistence::{self, FileStamp}};
+use verification::{CacheFiles, StampedDigest, Verification, check_output, digest, ensure_current};
 
 #[derive(Clone,Debug,Deserialize,Serialize)]
 #[serde(default,deny_unknown_fields)]
@@ -39,41 +43,100 @@ async fn invoke(exe:&Path,args:&[String])->Result<Value>{
     ensure!(output.stdout.len()<65536,"增强工具响应过大");
     Ok(serde_json::from_slice(&output.stdout).context("无效增强工具响应")?)
 }
-pub struct Store{pub root:PathBuf,pub helpers:PathBuf,pub gate:tokio::sync::Mutex<()>}
+pub struct Store {
+    pub root: PathBuf,
+    pub helpers: PathBuf,
+    verification: tokio::sync::Mutex<Verification>,
+}
+
 impl Store{
+    pub fn new(root: PathBuf, helpers: PathBuf) -> Self {
+        Self { root, helpers, verification: Default::default() }
+    }
+
     pub async fn capabilities(&self,engine:&str)->Value{
         if !["metalfx","realcugan"].contains(&engine){return json!({"engine":engine,"available":false,"presets":[],"reason":"unknown engine"})}
         match invoke(&self.helpers.join(format!("koma-sr-{engine}")),&["--capabilities".into()]).await{
             Ok(v)=>v,Err(e)=>json!({"engine":engine,"available":false,"presets":[],"reason":e.to_string()}),
         }
     }
-    pub async fn prepare(&self,input:&Path,s:&Settings)->Result<PathBuf>{
+    pub async fn prepare(&self, input: &Path, s: &Settings) -> Result<PathBuf> {
+        self.prepare_image(input, s, false).await
+    }
+
+    pub async fn prepare_read_only(&self, input: &Path, s: &Settings) -> Result<PathBuf> {
+        self.prepare_image(input, s, true).await
+    }
+
+    async fn prepare_image(&self,input:&Path,s:&Settings,read_only:bool)->Result<PathBuf>{
         if s.engine=="off"{return Ok(input.to_owned())}
         ensure!(["conservative","standard","denoise"].contains(&s.preset.as_str()),"未知增强预设");
         ensure!(s.engine!="metalfx"||s.preset=="standard","MetalFX 仅支持 standard 预设");
-        let _guard=self.gate.lock().await;
-        let image=crate::image::codec::decode_color(input)?;
-        let Some((w,h))=dimensions(image.cols() as u32,image.rows() as u32,s)? else{return Ok(input.to_owned())};
+        let mut verification=self.verification.lock().await;
+        let source_path = input.canonicalize()?;
+        let source = verification.source(&source_path, read_only)?;
+        let Some(size @ (w,h))=dimensions(source.size.0,source.size.1,s)? else{return Ok(input.to_owned())};
         let exe=self.helpers.join(format!("koma-sr-{}",s.engine));
+        let exe_path = exe.canonicalize().context("增强工具尚未准备，请先构建所选后端")?;
+        let executable = StampedDigest::read(&exe_path, read_only)?;
         let capability=invoke(&exe,&["--capabilities".into()]).await?;
         ensure!(capability["engine"]==s.engine&&capability["available"]==true,"增强引擎不可用：{}",capability["reason"]);
         ensure!(capability["presets"].as_array().is_some_and(|p|p.iter().any(|p|p==&s.preset)),"所选增强预设不受支持");
-        let identity=json!({"schema":1,"source_sha256":format!("{:x}",Sha256::digest(std::fs::read(input)?)),"settings":s,"width":w,"height":h,"capability":capability,"executable_sha256":format!("{:x}",Sha256::digest(std::fs::read(&exe)?))});
-        let key=format!("{:x}",Sha256::digest(serde_json::to_vec(&identity)?));
-        let directory=self.root.join(key);std::fs::create_dir_all(&directory)?;
-        let target=directory.join("effective.png");
-        if target.exists(){
-            let valid=(||->Result<bool>{
-                let metadata:Value=serde_json::from_slice(&std::fs::read(directory.join("identity.json"))?)?;
-                let hash=format!("{:x}",Sha256::digest(std::fs::read(&target)?));
-                let check=crate::image::codec::decode_color(&target)?;
-                Ok(metadata["identity"]==identity&&metadata["output_sha256"]==hash&&check.cols()==w as i32&&check.rows()==h as i32)
-            })().unwrap_or(false);
-            if valid{let _=crate::store::cache_policy::touch_sr(&directory);return Ok(target)}
+        let identity=json!({"schema":1,"source_sha256":source.file.sha256,"settings":s,"width":w,"height":h,"capability":capability,"executable_sha256":executable.sha256});
+        let key = digest(&serde_json::to_vec(&identity)?);
+        fs::create_dir_all(&self.root)?;
+        ensure!(cache_policy::plain_dir(&self.root), "增强缓存根目录不可用");
+        let directory = self.root.join(&key);
+        fs::create_dir_all(&directory)?;
+        let check_directory = || -> Result<()> {
+            ensure!(cache_policy::plain_dir(&self.root) && cache_policy::plain_dir(&directory), "增强缓存目录不可用");
+            Ok(())
+        };
+        let check_inputs = || {
+            ensure_current(input, &source_path, &source.file.stamp)?;
+            ensure_current(&exe, &exe_path, &executable.stamp)
+        };
+        check_directory()?;
+        let target = directory.join("effective.png");
+        let sidecar = directory.join("identity.json");
+        if read_only && verification.target_hit(&key, &target, &sidecar) {
+            check_inputs()?;
+            check_directory()?;
+            if verification.target_hit(&key, &target, &sidecar) {
+                let _ = cache_policy::touch_sr(&directory);
+                return Ok(target);
+            }
+        }
+
+        // Reuse the retention marker to serialize validation and publication across daemons.
+        let lock = cache_policy::open_lock(&directory.join(".last-used"))?;
+        while !cache_policy::try_lock(&lock, true)? {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        check_directory()?;
+        check_inputs()?;
+        if let Ok(files) = CacheFiles::validate(&target, &sidecar, &identity, size) {
+            check_inputs()?;
+            check_directory()?;
+            verification.remember_target(key, files);
+            let _ = cache_policy::touch_sr(&directory);
+            return Ok(target);
+        }
+        for file in [&target, &sidecar] {
+            match fs::symlink_metadata(file) {
+                Ok(metadata) => ensure!(metadata.is_file(), "增强缓存文件不是普通文件"),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        if read_only {
+            ensure!(StampedDigest::read(&source_path, false)? == source.file
+                && StampedDigest::read(&exe_path, false)? == executable,
+                "增强期间输入文件或工具发生变化，请重试");
         }
         let temp=tempfile::Builder::new().prefix("inference-").tempdir_in(&directory)?;
         let output=temp.path().join("output.png");
-        let result=invoke(&exe,&["--input".into(),input.canonicalize()?.to_string_lossy().into(),"--output".into(),output.to_string_lossy().into(),"--width".into(),w.to_string(),"--height".into(),h.to_string(),"--preset".into(),s.preset.clone()]).await?;
+        let result=invoke(&exe,&["--input".into(),source_path.to_string_lossy().into(),"--output".into(),output.to_string_lossy().into(),"--width".into(),w.to_string(),"--height".into(),h.to_string(),"--preset".into(),s.preset.clone()]).await?;
         ensure!(result["engine"]==s.engine&&result["width"]==w&&result["height"]==h&&result["elapsed_ms"].is_number(),"增强响应与请求不匹配");
         if s.engine == "realcugan" {
             for field in ["engine_sha256", "model_sha256"] {
@@ -83,10 +146,16 @@ impl Store{
                 );
             }
         }
-        ensure!(identity["source_sha256"]==format!("{:x}",Sha256::digest(std::fs::read(input)?)),"增强期间原文件发生变化，请重试");
-        let check=crate::image::codec::decode_color(&output)?;ensure!(check.cols()==w as i32&&check.rows()==h as i32,"增强输出尺寸不匹配");
-        crate::store::persistence::atomic_json(&directory.join("identity.json"),&json!({"identity":identity,"result":result,"output_sha256":format!("{:x}",Sha256::digest(std::fs::read(&output)?))}))?;
-        std::fs::rename(output,&target)?;let _=crate::store::cache_policy::touch_sr(&directory);Ok(target)
+        ensure!(StampedDigest::read(&source_path, false)? == source.file, "增强期间原文件发生变化，请重试");
+        let (output_sha256, output_stamp) = check_output(&output, size)?;
+        check_inputs()?;
+        check_directory()?;
+        persistence::atomic_json(&sidecar, &json!({"identity":identity,"result":result,"output_sha256":output_sha256}))?;
+        ensure!(FileStamp::read(&output)? == output_stamp, "增强输出发布期间发生变化");
+        fs::rename(output, &target)?;
+        // The next access checks the published pair before recording its fingerprints.
+        let _ = cache_policy::touch_sr(&directory);
+        Ok(target)
     }
 }
 #[cfg(test)]

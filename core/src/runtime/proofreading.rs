@@ -474,7 +474,7 @@ impl Runtime {
         cache: &Path,
         confirmed: &Confirmations,
     ) -> Result<Value> {
-        let Some((mut page, revision)) = self.proofread_record(original, cache, mode, settings)?
+        let Some((mut page, revision)) = self.proofread_record(super::page_source::Original::Bytes(original), cache, mode, settings)?
         else {
             return Ok(
                 json!({"image":image,"mode":mode,"status":"missing","note":"当前流程没有可读取的页面缓存。",

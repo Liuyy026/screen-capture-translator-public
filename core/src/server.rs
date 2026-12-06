@@ -102,7 +102,7 @@ async fn execute(runtime:&Arc<Runtime>,job:&Job,output:&mpsc::Sender<Value>,disp
             let _activity=runtime.cache_policy.activity().await?;
             let settings:crate::super_resolution::Settings=serde_json::from_value(r.get("super_resolution").cloned().unwrap_or(json!({})))?;
             let source = Path::new(required(r, "image")?);
-            let (effective, warning) = match runtime.prepare_image(source, &settings).await {
+            let (effective, warning) = match runtime.prepare_reader_image(source, &settings).await {
                 Ok(image) => (image, None),
                 Err(error) => (source.to_owned(), Some(error.to_string())),
             };

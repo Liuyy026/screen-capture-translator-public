@@ -184,7 +184,7 @@ impl Runtime{
         ensure!(!assets_root.starts_with(&cache_root)&&!cache_root.starts_with(&assets_root),"page and display caches must be separate");
         let worker_absolute=worker.canonicalize()?;
         let project=worker_absolute.ancestors().nth(3).context("worker path has no project root")?;
-        let sr=crate::super_resolution::Store{root:cache_root.parent().context("cache root has no parent")?.join("super-resolution-v1"),gate:Mutex::new(()),helpers:project.join("macos/.build")};
+        let sr = crate::super_resolution::Store::new(cache_root.parent().context("cache root has no parent")?.join("super-resolution-v1"), project.join("macos/.build"));
         std::fs::create_dir_all(&sr.root)?;
         ensure!(!sr.root.starts_with(&cache_root)&&!cache_root.starts_with(&sr.root),"增强缓存与译文目录不能重叠");
         if let Some(seed)=&seed_root {ensure!(!sr.root.starts_with(seed)&&!seed.starts_with(&sr.root),"增强缓存与稳定版缓存不能重叠");}
@@ -202,8 +202,17 @@ impl Runtime{
     pub fn cache_for(&self,image:&Path,mode:&str)->Result<PathBuf>{
         persistence::cache_path(image, &self.cache_directory(mode)?)
     }
+    fn read_only_cache_for(&self, image: &Path, mode: &str) -> Result<PathBuf> {
+        let root = self.cache_directory(mode)?;
+        let digest = persistence::read_only_digest(&image.canonicalize()?)?;
+        Ok(root.join(format!("{digest}.json")))
+    }
+
     pub async fn load_page(&self, image: &Path, effective: &Path, mode: &str) -> Result<Value> {
-        let cache = self.cache_for(image, mode)?;
+        self.load_page_at(image, effective, mode, self.read_only_cache_for(image, mode)?).await
+    }
+
+    async fn load_page_at(&self, image: &Path, effective: &Path, mode: &str, cache: PathBuf) -> Result<Value> {
         let _pin = self.cache_policy.pin_page(&cache)?;
         let mut waited = false;
         let snapshot = loop {
@@ -421,7 +430,7 @@ impl Runtime{
                 let (snapshot, proof) = self.load_confirmed_export(source, &effective, mode, settings, session, expected).await?;
                 (snapshot, Some(proof))
             }
-            None => (self.load_page(source, &effective, mode).await?, None),
+            None => (self.load_page_at(source, &effective, mode, self.cache_for(source, mode)?).await?, None),
         };
         ensure!(!snapshot["page"].is_null(), "这页尚未处理，请先翻译整个文件夹。");
         let cache = Path::new(snapshot["cache"].as_str().context("missing cache path")?);
@@ -535,6 +544,11 @@ impl Runtime{
 
     pub async fn release_ocr(&self) -> Result<()> {
         self.ocr_models().await.release_ocr().await
+    }
+
+    pub async fn prepare_reader_image(&self, source: &Path, settings: &crate::super_resolution::Settings) -> Result<PathBuf> {
+        if settings.engine != "off" { self.release_ocr().await?; }
+        self.sr.prepare_read_only(source, settings).await
     }
 
     pub async fn prepare_image(&self, source: &Path, settings: &crate::super_resolution::Settings) -> Result<PathBuf> {

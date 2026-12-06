@@ -2,7 +2,7 @@
 //! image content and Runtime's cache roots. Each mode retains its own import policy.
 pub(crate) mod display;
 
-use super::Runtime;
+use super::{Runtime, page_source::Original};
 use crate::store::{cache_policy::hex_key, persistence};
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -46,6 +46,54 @@ fn regular_file(path: &Path) -> Result<Option<File>> {
         }
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e).with_context(|| format!("无法安全读取缓存：{}", path.display())),
+    }
+}
+
+fn original_bytes(path: &Path) -> Result<Vec<u8>> {
+    let mut file = regular_file(path)?.context("无法读取漫画原图")?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+// Most reads only need the digest and the seed path. Legacy display keys include
+// the original bytes. Load those once for all modes and revisions of this page.
+struct PageImage<'a> {
+    original: Original<'a>,
+    digest: &'a str,
+    loaded: Option<Vec<u8>>,
+}
+
+impl<'a> PageImage<'a> {
+    fn new(original: Original<'a>, digest: &'a str) -> Self {
+        Self {
+            original,
+            digest,
+            loaded: None,
+        }
+    }
+
+    fn seed_source(&self) -> Original<'_> {
+        self.loaded
+            .as_deref()
+            .map_or(self.original, Original::Bytes)
+    }
+
+    fn bytes(&mut self) -> Result<&[u8]> {
+        match self.original {
+            Original::Bytes(bytes) => Ok(bytes),
+            Original::Path(path) => {
+                if self.loaded.is_none() {
+                    let bytes = original_bytes(path)?;
+                    ensure!(
+                        format!("{:x}", Sha256::digest(&bytes)) == self.digest,
+                        "检查期间原图已变更，请重新检查。"
+                    );
+                    self.loaded = Some(bytes);
+                }
+                Ok(self.loaded.as_deref().expect("original bytes loaded"))
+            }
+        }
     }
 }
 
@@ -125,11 +173,11 @@ impl Removed {
 impl Runtime {
     fn inspect_mode(
         &self,
-        original: &[u8],
-        digest: &str,
+        image: &mut PageImage<'_>,
         mode: &'static str,
         index: &display::Index,
     ) -> Result<ModeFiles> {
+        let digest = image.digest;
         let root = self.cache_directory(mode)?;
         let cache = root.join(format!("{digest}.json"));
         // A missing vision directory is valid; it can still derive a read-only text seed.
@@ -139,13 +187,11 @@ impl Runtime {
             cache: cache.clone(),
             ..Default::default()
         };
-        if let Some(mut file) = regular_file(&cache)? {
+        if let Some(file) = regular_file(&cache)? {
             result.active = true;
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes)?;
-            index.revision(&self.display, digest, original, &bytes, &mut result.display)?;
+            index.revision(&self.display, image, file, &mut result.display)?;
         } else {
-            result.seeded = self.has_chapter_seed(original, mode, &cache)?;
+            result.seeded = self.has_chapter_seed(image.seed_source(), mode, &cache)?;
         }
         let history = cache.with_extension("ocr-history");
         result.history_exists = directory(&history)?;
@@ -167,16 +213,8 @@ impl Runtime {
                         "历史目录中有未知文件，已保留：{}",
                         path.display()
                     );
-                    if let Some(mut file) = regular_file(&path)? {
-                        let mut bytes = Vec::new();
-                        file.read_to_end(&mut bytes)?;
-                        index.revision(
-                            &self.display,
-                            digest,
-                            original,
-                            &bytes,
-                            &mut result.display,
-                        )?;
+                    if let Some(file) = regular_file(&path)? {
+                        index.revision(&self.display, image, file, &mut result.display)?;
                     }
                 }
                 result.history.push(path);
@@ -185,7 +223,7 @@ impl Runtime {
         Ok(result)
     }
 
-    fn original(&self, image: &str) -> Result<(Vec<u8>, String)> {
+    fn original_path(&self, image: &str) -> Result<PathBuf> {
         let path = Path::new(image)
             .canonicalize()
             .context("无法定位漫画原图")?;
@@ -199,17 +237,12 @@ impl Runtime {
                     .is_some_and(|root| path.starts_with(root)),
             "请选择原始漫画图片。"
         );
-        let mut file = regular_file(&path)?.context("无法读取漫画原图")?;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        let digest = format!("{:x}", Sha256::digest(&bytes));
-        Ok((bytes, digest))
+        Ok(path)
     }
 
     fn inspect_files(
         &self,
-        bytes: &[u8],
-        digest: &str,
+        image: &mut PageImage<'_>,
         index: &display::Index,
     ) -> Result<PageFiles> {
         // Validate both parents before reader-side fallback may look into the other mode.
@@ -218,10 +251,12 @@ impl Runtime {
             "缓存根目录不可用"
         );
         directory(&self.cache_directory("vision")?)?;
-        let text = self.inspect_mode(bytes, digest, "text", index)?;
-        let vision = self.inspect_mode(bytes, digest, "vision", index)?;
+        let text = self.inspect_mode(image, "text", index)?;
+        let vision = self.inspect_mode(image, "vision", index)?;
         let mut shared = display::Matches::default();
-        index.raw_mask(&self.display, bytes, &mut shared)?;
+        if index.needs_mask_match(image.digest) {
+            index.raw_mask(&self.display, image.bytes()?, &mut shared)?;
+        }
         shared.masks.extend(
             text.display
                 .masks
@@ -241,20 +276,27 @@ impl Runtime {
     }
 
     fn inspect_summary(&self, request: &Request) -> Result<Value> {
-        let index = display::Index::read(&self.display)?;
+        let index = display::Index::read(&self.display, display::Search::Presence)?;
         let mut pages = Vec::new();
         let mut errors = Vec::new();
         let mut unique = HashMap::<String, Value>::new();
         for image in &request.pages {
-            let result = self.original(image).and_then(|(bytes, digest)| {
+            let result = self.original_path(image).and_then(|path| {
+                let stamp = persistence::FileStamp::read(&path)?;
+                let digest = persistence::read_only_digest(&path)?;
                 if let Some(row) = unique.get(&digest) {
                     let mut row = row.clone();
                     row["image"] = json!(image);
                     return Ok(row);
                 }
+                let mut original = PageImage::new(Original::Path(&path), &digest);
                 let row = self
-                    .inspect_files(&bytes, &digest, &index)?
+                    .inspect_files(&mut original, &index)?
                     .payload(image, &digest);
+                ensure!(
+                    persistence::FileStamp::read(&path)? == stamp,
+                    "检查期间原图已变更，请重新检查。"
+                );
                 unique.insert(digest, row.clone());
                 Ok(row)
             });
@@ -368,12 +410,13 @@ impl Runtime {
             );
         }
         let _exclusive = self.cache_policy.exclusive_activity().await?;
-        let index = display::Index::read(&self.display)?;
+        let index = display::Index::read(&self.display, display::Search::AllMatches)?;
         let mut aliases = HashMap::<String, usize>::new();
         let mut removed = Removed::default();
         for (i, image) in request.pages.iter().enumerate() {
             let result = (|| -> Result<()> {
-                let (bytes, digest) = self.original(image)?;
+                let bytes = original_bytes(&self.original_path(image)?)?;
+                let digest = format!("{:x}", Sha256::digest(&bytes));
                 ensure!(
                     request
                         .expected_hashes
@@ -386,7 +429,8 @@ impl Runtime {
                 if *count > 1 {
                     return Ok(());
                 }
-                let files = self.inspect_files(&bytes, &digest, &index)?;
+                let mut original = PageImage::new(Original::Bytes(&bytes), &digest);
+                let files = self.inspect_files(&mut original, &index)?;
                 let mut writers = Vec::new();
                 // The exclusive maintenance lock excludes all daemon activities. Also
                 // coordinate standalone page writers, using the usual vision/text order.

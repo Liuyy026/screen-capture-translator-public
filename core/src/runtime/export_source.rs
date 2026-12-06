@@ -203,15 +203,15 @@ impl Runtime {
         Ok((selected,unresolved,unreadable))
     }
 
-    pub(super) fn has_chapter_seed(&self, original: &[u8], mode: &str, cache: &Path) -> Result<bool> {
-        Ok(self.reader_record(Original::Bytes(original), None, None, mode, cache)?.0.is_some())
+    pub(super) fn has_chapter_seed(&self, original: Original<'_>, mode: &str, cache: &Path) -> Result<bool> {
+        Ok(self.reader_record(original, None, None, mode, cache)?.0.is_some())
     }
 
     // Read exactly the mode a reader would open, without materializing a seed,
     // touching a translation, or running enhancement to settle a legacy tie.
-    pub(super) fn proofread_record(&self, original: &[u8], cache: &Path, mode: &str, settings: &Settings)
+    pub(super) fn proofread_record(&self, original: Original<'_>, cache: &Path, mode: &str, settings: &Settings)
         -> Result<Option<(Value, Option<String>)>> {
-        let (selected, unresolved, unreadable) = self.reader_record(Original::Bytes(original), None, Some(settings), mode, cache)?;
+        let (selected, unresolved, unreadable) = self.reader_record(original, None, Some(settings), mode, cache)?;
         ensure!(unresolved.iter().all(Option::is_none), "旧增强缓存缺少来源凭据，请先打开本页再校对。");
         let Some(record) = selected else {
             ensure!(!unreadable, "与原图匹配的旧增强缓存损坏或无法读取。");
@@ -225,7 +225,7 @@ impl Runtime {
 
     // Resolve the preceding text page exactly as a reader would, without importing it.
     pub(super) fn previous_dialogue(&self, image: &Path, settings: &Settings) -> Result<Vec<String>> {
-        let cache = self.cache_for(image, "text")?;
+        let cache = self.read_only_cache_for(image, "text")?;
         let (record, unresolved, _) = self.reader_record(Original::Path(image), None, Some(settings), "text", &cache)?;
         let Some(record) = record.filter(|r| !r.undecided && unresolved[0].is_none()) else {
             return Ok(Vec::new());
@@ -243,6 +243,7 @@ impl Runtime {
         if let Some(path) = record.touch { let _ = crate::store::cache_policy::touch(&path); }
         if record.origin == "existing" { return Ok(Some(page)); }
         let bytes = match record.bytes { Some(bytes) => bytes, None => serde_json::to_vec_pretty(&page)? };
+        read_page_image(image, cache)?;
         Ok(Some(persistence::seed_page(cache, &bytes, page)?))
     }
 
@@ -252,7 +253,10 @@ impl Runtime {
 
     fn export_sources_from_bytes(&self, original: &[u8], mode: &str, settings: &Settings, effective: Option<&Path>) -> Result<Sources> {
         let cache = self.cache_directory(mode)?.join(format!("{}.json", sha(original)));
-        let image = Original::Bytes(original);
+        self.resolve_export_sources(Original::Bytes(original), cache, mode, settings, effective)
+    }
+
+    fn resolve_export_sources(&self, image: Original<'_>, cache: PathBuf, mode: &str, settings: &Settings, effective: Option<&Path>) -> Result<Sources> {
         let other_mode = if mode == "vision" { "text" } else { "vision" };
         let (native, unverified, _) = self.native_record(image, effective, Some(settings), mode, &cache)?;
         let (other, other_unverified, _) = self.native_record(image, effective, Some(settings), other_mode, &self.other_cache(&cache, mode)?)?;
@@ -264,7 +268,10 @@ impl Runtime {
     }
 
     pub fn export_preflight(&self, image: &Path, mode: &str, settings: &Settings) -> Result<Value> {
-        self.export_sources(image, mode, settings, None)?.report()
+        let cache = self.read_only_cache_for(image, mode)?;
+        let sources = self.resolve_export_sources(Original::Path(image), cache, mode, settings, None)?;
+        ensure!(self.read_only_cache_for(image, mode)? == sources.cache, PageRevisionChanged);
+        sources.report()
     }
 
     // An unmaterialized page can already have a stable/legacy OCR result or
@@ -377,6 +384,25 @@ mod tests {
             if metadata.is_dir() { entries.extend(tree(&entry.path())?); }
         }
         Ok(entries)
+    }
+
+    #[test]
+    fn reader_seed_import_checks_bytes_again_before_publication() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut runtime = isolated_runtime(dir.path())?;
+        let original = image(dir.path())?;
+        let cache = runtime.read_only_cache_for(&original, "text")?;
+        let stable = dir.path().join("stable");
+        persistence::atomic_json(&stable.join(cache.file_name().unwrap()), &sample_page())?;
+        runtime.seed_root = Some(stable);
+        // Change one pixel between the optimistic lookup and its writer lock.
+        let mut bytes = fs::read(&original)?;
+        *bytes.last_mut().unwrap() = 0;
+        fs::write(&original, bytes)?;
+        let error = runtime.seed_page(&original, &original, "text", &cache).unwrap_err();
+        assert!(error.is::<PageRevisionChanged>());
+        assert!(!cache.exists());
+        Ok(())
     }
 
     #[tokio::test]

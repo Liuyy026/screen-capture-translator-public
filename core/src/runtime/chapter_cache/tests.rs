@@ -282,3 +282,112 @@ async fn empty_history_and_missing_pages_are_idempotent_and_respect_in_flight_wo
     assert_eq!(again["removed_entries"], 0);
     Ok(())
 }
+
+#[tokio::test]
+async fn owned_displays_and_ordinary_page_seeds_skip_original_bytes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let runtime = isolated_runtime(root)?;
+    weights(root)?;
+    let source = image(root, "page", 7)?;
+    let pixels = fs::read(&source)?;
+    let digest = persistence::read_only_digest(&source)?;
+    for mode in MODES {
+        let cache = runtime.cache_for(&source, mode)?;
+        let revision = page(mode);
+        persistence::atomic_bytes(&cache, &revision)?;
+        let display = display_page(&runtime, &pixels, &revision)?;
+        runtime
+            .display
+            .remember_page(display.file_stem().unwrap().to_str().unwrap(), &cache);
+    }
+    let request = json!({"op":"inspect_chapter_cache","pages":[source]});
+    for both_active in [true, false] {
+        if !both_active {
+            fs::remove_file(runtime.cache_for(&source, "vision")?)?;
+        }
+        let index = display::Index::read(&runtime.display, display::Search::Presence)?;
+        let mut original = PageImage::new(Original::Path(&source), &digest);
+        let files = runtime.inspect_files(&mut original, &index)?;
+        assert!(original.loaded.is_none());
+        assert!(
+            files
+                .modes
+                .iter()
+                .all(|mode| !mode.display.pages.is_empty())
+        );
+        assert_eq!(files.modes[1].seeded, !both_active);
+        let first = runtime.chapter_cache(&request).await?;
+        let again = runtime.chapter_cache(&request).await?;
+        assert_eq!(first["errors"], json!([]));
+        assert_eq!(first, again);
+        assert_eq!(
+            first["pages"][0],
+            files.payload(source.to_str().unwrap(), &digest)
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn legacy_display_reads_original_once_and_rejects_changed_bytes() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let runtime = isolated_runtime(root)?;
+    weights(root)?;
+    let source = image(root, "page", 42)?;
+    let digest = persistence::read_only_digest(&source)?;
+    let pixels = fs::read(&source)?;
+    let revision = page("shared");
+    for mode in MODES {
+        persistence::atomic_bytes(&runtime.cache_for(&source, mode)?, &revision)?;
+    }
+    let render = display_page(&runtime, &pixels, &revision)?;
+    let index = display::Index::read(&runtime.display, display::Search::Presence)?;
+    let mut original = PageImage::new(Original::Path(&source), &digest);
+    let files = runtime.inspect_files(&mut original, &index)?;
+    assert_eq!(original.loaded.as_deref(), Some(pixels.as_slice()));
+    assert!(
+        files
+            .modes
+            .iter()
+            .all(|mode| mode.display.pages.contains(&render))
+    );
+    image(root, "page", 43)?;
+    let mut changed = PageImage::new(Original::Path(&source), &digest);
+    let result = runtime.inspect_files(&mut changed, &index);
+    assert!(result.err().unwrap().to_string().contains("原图已变更"));
+    Ok(())
+}
+
+#[tokio::test]
+async fn clear_keeps_shared_render_even_if_both_modes_already_have_owned_displays() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let runtime = isolated_runtime(root)?;
+    weights(root)?;
+    let source = image(root, "page", 9)?;
+    let pixels = fs::read(&source)?;
+    let text = runtime.cache_for(&source, "text")?;
+    let vision = runtime.cache_for(&source, "vision")?;
+    let shared = page("shared");
+    persistence::atomic_bytes(&text, &shared)?;
+    persistence::atomic_bytes(&vision, &shared)?;
+    let rendered = display_page(&runtime, &pixels, &shared)?;
+    let earlier = display_page(&runtime, &pixels, &page("old vision"))?;
+    for (display, cache) in [(&rendered, &text), (&earlier, &vision)] {
+        runtime
+            .display
+            .remember_page(display.file_stem().unwrap().to_str().unwrap(), cache);
+    }
+    let clear =
+        json!({"op":"clear_chapter_cache","pages":[source],"modes":["text"],"clear_display":true});
+    let result = runtime.chapter_cache(&clear).await?;
+    assert_eq!(result["errors"], json!([]));
+    assert_eq!(result["removed_entries"], 1);
+    assert!(rendered.is_file() && earlier.is_file() && vision.is_file());
+    assert!(!text.exists());
+    assert_eq!(result["summary"]["pages"][0]["text"]["display"], false);
+    assert_eq!(result["summary"]["pages"][0]["vision"]["display"], true);
+    Ok(())
+}

@@ -1,6 +1,6 @@
 //! Compare a single selected reader page without materializing or editing its
 //! cache. An explicit edit must match the image, mode, page and term evidence.
-use super::{PageVersion, Runtime, export_source};
+use super::{PageVersion, Runtime, export_source, page_source::Original};
 use crate::compat::{array, keeps_original, truth, valid_box};
 use crate::translate::glossary::{self, Entry};
 use crate::page::mask::ocr_review;
@@ -171,10 +171,18 @@ fn findings<'a>(page: &'a Value, entries: &'a [Entry]) -> Comparison<'a> {
     results
 }
 
-fn review_copy(page: &mut Value, bytes: &[u8]) -> Result<()> {
+fn review_copy(page: &mut Value, original: Original<'_>, cache: &Path) -> Result<()> {
     let ids = preserved_bubbles::legacy_ids(page);
     if !ids.is_empty() {
-        super::migrate_preserved_ids(page, bytes, ids)?;
+        let bytes;
+        let pixels = match original {
+            Original::Bytes(pixels) => pixels,
+            Original::Path(image) => {
+                bytes = super::read_page_image(image, cache)?;
+                &bytes
+            }
+        };
+        super::migrate_preserved_ids(page, pixels, ids)?;
     }
     export_source::audit_for_read(page)?;
     // Older manual edits may have invalidated a full dialogue without updating
@@ -193,18 +201,17 @@ impl Runtime {
         settings: &Settings,
     ) -> Result<Value> {
         let scope = glossary::list(glossary::chapter_for(image)?)?;
-        let original = fs::read(image)?;
-        let cache = self
-            .cache_directory(mode)?
-            .join(format!("{:x}.json", Sha256::digest(&original)));
+        let original = Original::Path(image);
+        let cache = self.read_only_cache_for(image, mode)?;
         let mut result = json!({"work":scope.work,"cache":cache,"revision":null,"compared":false,"items":[],"whole_items":[],"note":null});
         let Some((mut page, revision)) =
-            self.proofread_record(&original, &cache, mode, settings)?
+            self.proofread_record(original, &cache, mode, settings)?
         else {
             result["note"] = json!("此页尚无译文缓存。");
             return Ok(result);
         };
-        review_copy(&mut page, &original)?;
+        review_copy(&mut page, original, &cache)?;
+        ensure!(self.read_only_cache_for(image, mode)? == cache, persistence::PageRevisionChanged);
         let blocks = findings(&page, &scope.entries);
         let whole = whole_findings(&page, &scope.entries);
         let compared = blocks.compared || whole.compared;
@@ -260,7 +267,7 @@ impl Runtime {
         );
         let page_bytes = version.verified_bytes(&cache)?;
         let mut page = persistence::parse_page(&page_bytes)?;
-        review_copy(&mut page, &original)?;
+        review_copy(&mut page, Original::Bytes(&original), &cache)?;
         let evidence = findings(&page, &scope.entries)
             .rows
             .into_iter()

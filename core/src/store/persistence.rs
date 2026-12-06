@@ -1,4 +1,6 @@
 //! Atomic private page/status persistence shared by CLI and queued tasks.
+mod read_digest;
+
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -7,6 +9,8 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
 };
+
+pub(crate) use read_digest::{FileStamp, read_only_digest};
 
 #[derive(Debug)]
 pub struct PageRevisionChanged;

@@ -1,6 +1,6 @@
 //! Ownership travels with the disposable file, including when the quota sweep evicts it.
 //! The original flat hash names and versioned display renderer remain compatible.
-use super::{directory, regular_file};
+use super::{PageImage, directory, regular_file};
 use crate::runtime::{display_cache::Store, page_source};
 use crate::store::cache_policy::hex_key;
 use anyhow::Result;
@@ -9,6 +9,7 @@ use std::{
     collections::{HashMap, HashSet},
     ffi::CStr,
     fs::{self, File},
+    io::Read,
     os::fd::AsRawFd,
     path::{Path, PathBuf},
     time::UNIX_EPOCH,
@@ -158,17 +159,28 @@ pub(super) struct Matches {
     pub masks: HashSet<PathBuf>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(super) enum Search {
+    #[default]
+    Presence,
+    AllMatches,
+}
+
 #[derive(Default)]
 pub(super) struct Index {
+    search: Search,
     owners: HashMap<(String, &'static str), Matches>,
     untagged_pages: HashSet<PathBuf>,
     untagged_masks: HashSet<PathBuf>,
 }
 
 impl Index {
-    pub fn read(store: &Store) -> Result<Self> {
+    pub fn read(store: &Store, search: Search) -> Result<Self> {
         anyhow::ensure!(directory(&store.root)?, "显示缓存目录不可用");
-        let mut index = Self::default();
+        let mut index = Self {
+            search,
+            ..Default::default()
+        };
         for (folder, ext) in [("pages", "json"), ("masks", "png")] {
             let root = store.root.join(folder);
             if !directory(&root)? {
@@ -220,6 +232,16 @@ impl Index {
             .unwrap_or_default()
     }
 
+    pub fn needs_mask_match(&self, digest: &str) -> bool {
+        !self.untagged_masks.is_empty()
+            && (self.search == Search::AllMatches
+                || ["text", "vision"].iter().all(|mode| {
+                    self.owners
+                        .get(&(digest.to_owned(), *mode))
+                        .is_none_or(|m| m.masks.is_empty())
+                }))
+    }
+
     pub fn raw_mask(&self, store: &Store, pixels: &[u8], result: &mut Matches) -> Result<()> {
         if self.untagged_masks.is_empty() {
             return Ok(());
@@ -237,15 +259,24 @@ impl Index {
     pub fn revision(
         &self,
         store: &Store,
-        digest: &str,
-        original: &[u8],
-        bytes: &[u8],
+        image: &mut PageImage<'_>,
+        mut file: File,
         result: &mut Matches,
     ) -> Result<()> {
-        let other = ["text", "vision"].map(|m| self.owners.get(&(digest.to_owned(), m)));
-        if (!self.untagged_pages.is_empty() || other.iter().flatten().any(|m| !m.pages.is_empty()))
-            && let Ok(key) = store.key(original, bytes)
-        {
+        let other = ["text", "vision"].map(|m| self.owners.get(&(image.digest.to_owned(), m)));
+        let unmatched_pages = (self.search == Search::AllMatches || result.pages.is_empty())
+            && (!self.untagged_pages.is_empty()
+                || other
+                    .iter()
+                    .flatten()
+                    .any(|m| !m.pages.is_subset(&result.pages)));
+        let unmatched_masks = self.needs_mask_match(image.digest);
+        if !unmatched_pages && !unmatched_masks {
+            return Ok(());
+        }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        if unmatched_pages && let Ok(key) = store.key(image.bytes()?, &bytes) {
             let path = store.root.join("pages").join(format!("{key}.json"));
             if self.untagged_pages.contains(&path)
                 || other.iter().flatten().any(|m| m.pages.contains(&path))
@@ -253,10 +284,10 @@ impl Index {
                 result.pages.insert(path);
             }
         }
-        if !self.untagged_masks.is_empty()
-            && let Ok(page) = serde_json::from_slice::<serde_json::Value>(bytes)
+        if unmatched_masks
+            && let Ok(page) = serde_json::from_slice::<serde_json::Value>(&bytes)
             && page["layout_provenance"]["version"] == 1
-            && let Ok(canvas) = page_source::source_canvas(&page, original)
+            && let Ok(canvas) = page_source::source_canvas(&page, image.bytes()?)
         {
             self.raw_mask(store, &canvas, result)?;
         }
