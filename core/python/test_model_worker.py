@@ -53,6 +53,7 @@ class ModelWorkerTests(unittest.TestCase):
                 self.assertEqual(detector.call_args_list, [call(model_path=str(weights), input_size=1024,
                                                                  device=device, act='leaky') for device in devices])
                 self.assertEqual('retrying on CPU' in logs.getvalue(), fails)
+                self.assertEqual('Traceback (most recent call last)' in logs.getvalue(), fails)
 
     def test_lama_moves_inputs_to_the_device_where_initialization_succeeded(self):
         import numpy as np
@@ -257,6 +258,7 @@ class ModelWorkerTests(unittest.TestCase):
                 ({'op': 'ocr_crop', 'image': {**rgb, 'shape': [2, 2, 4]}}, 'INVALID_IMAGE'),
                 ({'op': 'ocr_crop', 'image': {**rgb, 'shape': [3, 3, 3]}}, 'INVALID_IMAGE'),
                 ({'op': 'ocr_crop', 'image': {**rgb, 'shape': [16384, 16384, 3]}}, 'ARRAY_LIMIT_EXCEEDED'),
+                ({'op': 'ocr_crop', 'image': {**rgb, 'shape': [10**2250, 10**2250]}}, 'ARRAY_LIMIT_EXCEEDED'),
                 ({'op': 'restore', 'image': rgb, 'mask': rgb, 'output': 'out.raw'}, 'INVALID_IMAGE'),
                 ({'op': 'detect', 'image': rgb, 'raw_output': private_path, 'refined_output': 'mask.bin'},
                  'PROTOCOL_ERROR'),
