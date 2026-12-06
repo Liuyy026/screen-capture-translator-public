@@ -50,8 +50,10 @@ struct PannableImageScrollView<Content: View>: NSViewRepresentable {
     let documentSize: CGSize
     let pageID: URL?
     let imageFrame: CGRect
+    let zoom: Double
     let cropSessionID: UUID?
     let cropScrollRequest: ReaderCropScrollRequest?
+    let setZoom: (Double) -> Void
     @ViewBuilder var content: () -> Content
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -61,6 +63,7 @@ struct PannableImageScrollView<Content: View>: NSViewRepresentable {
         scroll.hasHorizontalScroller = true
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
+        scroll.allowsMagnification = false // SwiftUI lays out the image and overlays at the requested zoom.
         scroll.scrollerStyle = .overlay
         scroll.drawsBackground = false
         scroll.contentView.drawsBackground = false
@@ -75,6 +78,9 @@ struct PannableImageScrollView<Content: View>: NSViewRepresentable {
         pan.delaysPrimaryMouseButtonEvents = false
         pan.delegate = context.coordinator
         scroll.addGestureRecognizer(pan)
+        let pinch = NSMagnificationGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.magnified(_:)))
+        pinch.delegate = context.coordinator
+        scroll.addGestureRecognizer(pinch)
         controller.attach(to: scroll)
         return scroll
     }
@@ -87,10 +93,24 @@ struct PannableImageScrollView<Content: View>: NSViewRepresentable {
         let clip = scroll.contentView
         let changedPage = coordinator.pageID != pageID
         let changedMode = coordinator.cropSessionID != cropSessionID
+        if changedPage || changedMode {
+            coordinator.pinchStart = nil
+            coordinator.pendingPinch = nil
+        }
+        coordinator.zoom = zoom
+        coordinator.setZoom = setZoom
         let previousImageFrame = coordinator.imageFrame
         let oldCenter = coordinator.documentPoint(
             host.convert(CGPoint(x: clip.bounds.midX, y: clip.bounds.midY), from: clip), in: host
         )
+        // The last gesture event can arrive before SwiftUI applies its layout.
+        // Consume its viewport offset only with the corresponding zoom update.
+        let pinch = coordinator.pendingPinch.flatMap { $0.zoom == zoom ? $0 : nil }
+        let preservedAnchor = pinch.map {
+            CGPoint(x: imageFrame.minX + $0.unitPoint.x * imageFrame.width,
+                    y: imageFrame.minY + $0.unitPoint.y * imageFrame.height)
+        } ?? mappedPoint(from: oldCenter, oldFrame: previousImageFrame)
+        if pinch != nil { coordinator.pendingPinch = nil }
         if changedMode {
             controller.endDrag()
             if cropSessionID != nil {
@@ -114,41 +134,44 @@ struct PannableImageScrollView<Content: View>: NSViewRepresentable {
             coordinator.readingPosition = nil
             desired.origin = .zero
         }
-        let center: CGPoint?
+        let anchor: CGPoint?
         if let request = cropScrollRequest {
             if coordinator.cropRequestID != request.id {
                 coordinator.cropRequestID = request.id
                 controller.endDrag()
                 switch request.target {
-                case .center(let point): center = point
-                case .keepCenter: center = imageCenter(from: oldCenter, oldFrame: previousImageFrame)
+                case .center(let point): anchor = point
+                case .keepCenter: anchor = preservedAnchor
                 }
             } else if previousImageFrame != imageFrame {
-                center = imageCenter(from: oldCenter, oldFrame: previousImageFrame)
+                anchor = preservedAnchor
             } else {
-                center = nil
+                anchor = nil
             }
         } else if changedMode, let restore = coordinator.readingPosition {
             coordinator.readingPosition = nil
             if restore.imageFrame == imageFrame {
                 desired.origin = restore.origin
-                center = nil
+                anchor = nil
             } else {
-                center = imageCenter(from: restore.center, oldFrame: restore.imageFrame)
+                anchor = mappedPoint(from: restore.center, oldFrame: restore.imageFrame)
             }
+        } else if !changedPage, previousImageFrame != imageFrame {
+            anchor = preservedAnchor
         } else {
-            center = nil
+            anchor = nil
         }
-        if let center {
-            let point = clip.convert(coordinator.documentPoint(center, in: host), from: host)
-            desired.origin = CGPoint(x: point.x - desired.width / 2, y: point.y - desired.height / 2)
+        if let anchor {
+            let point = clip.convert(coordinator.documentPoint(anchor, in: host), from: host)
+            let offset = pinch?.offset ?? CGPoint(x: desired.width / 2, y: desired.height / 2)
+            desired.origin = CGPoint(x: point.x - offset.x, y: point.y - offset.y)
         }
         coordinator.imageFrame = imageFrame
         clip.scroll(to: clip.constrainBoundsRect(desired).origin)
         scroll.reflectScrolledClipView(clip)
     }
 
-    private func imageCenter(from point: CGPoint, oldFrame: CGRect) -> CGPoint {
+    private func mappedPoint(from point: CGPoint, oldFrame: CGRect) -> CGPoint {
         guard oldFrame.width > 0, oldFrame.height > 0 else {
             return CGPoint(x: imageFrame.midX, y: imageFrame.midY)
         }
@@ -167,6 +190,10 @@ struct PannableImageScrollView<Content: View>: NSViewRepresentable {
         var pageID: URL?
         var cropSessionID: UUID?
         var cropRequestID: UUID?
+        var zoom = 1.0
+        var setZoom: ((Double) -> Void)?
+        var pinchStart: (zoom: Double, unitPoint: CGPoint)?
+        var pendingPinch: (zoom: Double, unitPoint: CGPoint, offset: CGPoint)?
         var imageFrame = CGRect.zero
         var readingPosition: (origin: CGPoint, center: CGPoint, imageFrame: CGRect)?
 
@@ -174,6 +201,33 @@ struct PannableImageScrollView<Content: View>: NSViewRepresentable {
         func documentPoint(_ point: CGPoint, in host: NSView) -> CGPoint {
             guard !host.isFlipped else { return point }
             return CGPoint(x: point.x, y: host.bounds.maxY - point.y)
+        }
+
+        @objc func magnified(_ recognizer: NSMagnificationGestureRecognizer) {
+            guard let clip = (recognizer.view as? NSScrollView)?.contentView, let host,
+                  imageFrame.width > 0, imageFrame.height > 0 else { return }
+            let point = recognizer.location(in: clip)
+            switch recognizer.state {
+            case .began:
+                let anchor = documentPoint(host.convert(point, from: clip), in: host)
+                let unitPoint = CGPoint(x: (anchor.x - imageFrame.minX) / imageFrame.width,
+                                        y: (anchor.y - imageFrame.minY) / imageFrame.height)
+                pinchStart = (pendingPinch?.zoom ?? zoom, unitPoint)
+                controller?.endDrag()
+            case .changed, .ended: break
+            default:
+                pinchStart = nil
+                return
+            }
+            guard let start = pinchStart else { return }
+            let range = ReaderCanvasGeometry.readingZoomRange
+            let maximum = cropSessionID == nil ? range.upperBound : ReaderCropZoom.maximumZoom
+            let value = min(maximum, max(range.lowerBound, start.zoom * (1 + recognizer.magnification)))
+            if value != (pendingPinch?.zoom ?? zoom) {
+                pendingPinch = (value, start.unitPoint, CGPoint(x: point.x - clip.bounds.minX, y: point.y - clip.bounds.minY))
+                setZoom?(value)
+            }
+            if recognizer.state == .ended { pinchStart = nil }
         }
 
         @objc func panned(_ recognizer: NSPanGestureRecognizer) {
@@ -191,9 +245,14 @@ struct PannableImageScrollView<Content: View>: NSViewRepresentable {
         }
 
         func gestureRecognizer(_ gestureRecognizer: NSGestureRecognizer,
-                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: NSGestureRecognizer) -> Bool { true }
+                               shouldRecognizeSimultaneouslyWith otherGestureRecognizer: NSGestureRecognizer) -> Bool {
+            let magnifies = gestureRecognizer is NSMagnificationGestureRecognizer || otherGestureRecognizer is NSMagnificationGestureRecognizer
+            let pans = gestureRecognizer is NSPanGestureRecognizer || otherGestureRecognizer is NSPanGestureRecognizer
+            return !(magnifies && pans)
+        }
 
         func gestureRecognizer(_ recognizer: NSGestureRecognizer, shouldAttemptToRecognizeWith event: NSEvent) -> Bool {
+            if recognizer is NSMagnificationGestureRecognizer { return NSEvent.pressedMouseButtons & 1 == 0 }
             if cropSessionID != nil { return event.modifierFlags.contains(.option) }
             guard let scroll = recognizer.view, let parent = scroll.superview,
                   let surface = scroll.hitTest(parent.convert(event.locationInWindow, from: nil)) as? ReaderTextFrameEditor.Surface

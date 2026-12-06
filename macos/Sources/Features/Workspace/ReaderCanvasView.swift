@@ -31,7 +31,11 @@ struct ReaderCanvasView: View {
                 ?? ReaderCanvasGeometry.layout(image: image.size, viewport: geometry.size, zoom: reader.zoom)
             let imageFrame = CGRect(origin: layout.inset, size: layout.image)
             PannableImageScrollView(controller: controller, documentSize: layout.document, pageID: reader.selected,
-                                    imageFrame: imageFrame, cropSessionID: session?.id, cropScrollRequest: cropView?.request) {
+                                    imageFrame: imageFrame, zoom: layout.zoom, cropSessionID: session?.id,
+                                    cropScrollRequest: cropView?.request, setZoom: { zoom in
+                if session != nil { setCropZoom(.custom(zoom)) }
+                else { reader.zoom = zoom }
+            }) {
                 ZStack(alignment: .topLeading) {
                     if session == nil {
                         Color.clear.contentShape(Rectangle())
@@ -50,8 +54,8 @@ struct ReaderCanvasView: View {
                 }.frame(width: layout.document.width, height: layout.document.height, alignment: .topLeading)
                     .contentShape(Rectangle())
                     .help(session == nil
-                          ? "放大后按住鼠标左键拖动图片；单击文字框定位对白，双击空白处取消选中。"
-                          : "拖动框选，单击琥珀色选区切换。滚动或按住 Option 拖动可移动画面。")
+                          ? "双指捏合缩放，放大后可按住鼠标左键拖动图片。单击文字框定位对白，双击空白处取消选中。"
+                          : "拖动框选，单击琥珀色选区切换。双指捏合缩放，滚动或按住 Option 拖动可移动画面。")
             }.onChange(of: reader.zoom) { _, _ in controller.endDrag(); framePreview = nil }
                 .onChange(of: reader.frameEditIdentity) { _, _ in framePreview = nil }
                 .onChange(of: reader.displayMode) { _, _ in framePreview = nil }

@@ -9,7 +9,7 @@ struct ReaderCropZoom {
             switch self {
             case .page: "整页"
             case .scope: "选区"
-            case .custom(let zoom): "\(Int(zoom * 100))%"
+            case .custom(let zoom): "\(Int((zoom * 100).rounded()))%"
             }
         }
     }
@@ -18,7 +18,7 @@ struct ReaderCropZoom {
     private let sessionID: UUID
     private let scopeID: UUID?
     private let requestID: UUID
-    private static let maximumZoom: Double = 12
+    static let maximumZoom: Double = 12
 
     init(session: ReaderCropSession, mode: Mode) {
         self.init(session: session, mode: mode, requestID: UUID())

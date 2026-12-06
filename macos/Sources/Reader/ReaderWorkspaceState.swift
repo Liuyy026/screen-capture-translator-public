@@ -106,7 +106,10 @@ struct ReaderEditDraft: Equatable {
 }
 
 enum ReaderCanvasGeometry {
+    static let readingZoomRange = 0.5...3.0
+
     struct Layout {
+        let zoom: Double
         let image: CGSize
         let document: CGSize
         let inset: CGPoint
@@ -121,14 +124,15 @@ enum ReaderCanvasGeometry {
                       height: max(12, (block.box[3] - block.box[1]) * scaleY))
     }
 
-    static func layout(image: CGSize, viewport: CGSize, zoom: Double, maximumZoom: Double = 3) -> Layout {
+    static func layout(image: CGSize, viewport: CGSize, zoom: Double, maximumZoom: Double = readingZoomRange.upperBound) -> Layout {
         let width = max(1, image.width), height = max(1, image.height)
         let fit = min(max(1, viewport.width - 32) / width, max(1, viewport.height - 32) / height)
-        let scale = fit * max(0.5, min(maximumZoom, zoom))
+        let zoom = max(readingZoomRange.lowerBound, min(maximumZoom, zoom))
+        let scale = fit * zoom
         let fitted = CGSize(width: width * scale, height: height * scale)
         let document = CGSize(width: max(viewport.width, fitted.width + 32),
                               height: max(viewport.height, fitted.height + 32))
-        return Layout(image: fitted, document: document,
+        return Layout(zoom: zoom, image: fitted, document: document,
                       inset: CGPoint(x: (document.width - fitted.width) / 2,
                                      y: (document.height - fitted.height) / 2))
     }
