@@ -1,6 +1,7 @@
 //! Native translation orchestration. The page is caller-owned; every completed
 //! batch is checkpointed through an observer, suitable for resumable queued work.
-use crate::compat::{array, digest, keeps_original, text, truth};
+use crate::compat::{array, keeps_original, text, truth};
+use crate::page::block::{TextBlock, TextBlockRef};
 use crate::page::layout::overlay;
 use crate::translate::client::TranslationService;
 use crate::page::layout::structure;
@@ -82,90 +83,43 @@ pub(super) fn save_results(
     observer.save(page)
 }
 
-// This digest is embedded only for a translated one-to-one match whose old
-// review was actually acknowledged. Explicit retries and edits can replace
-// it. A subsequent automatic batch checks the evidence in its current block.
+pub(crate) use crate::page::block::BATCH_PROTECTION;
+
 pub(crate) fn translation_evidence(block: &Value) -> String {
-    digest(
-        &json!([
-            block["id"],
-            block["source"],
-            block["translation"],
-            block["box"],
-            block["source_boxes"],
-            block["ocr_review"]["code"],
-            block["ocr_change"],
-            block["vision_source"],
-            block["source_translation_pending"],
-            block["retranslation_error"],
-            block["error"],
-            block["quality_warnings"],
-            block["dialogue_translation"],
-            block["dialogue_member_ids"]
-        ]),
-        false,
-    )
+    TextBlockRef(block).translation_evidence()
 }
 
-pub(crate) const BATCH_PROTECTION: &str = "_koma_batch_confirmation";
-
 pub(crate) fn refresh_confirmed_translation(block: &Value) -> bool {
-    block["translation"]
-        .as_str()
-        .is_some_and(|s| !s.trim().is_empty())
-        && block[BATCH_PROTECTION]
-            .as_str()
-            .or_else(|| block["ocr_refresh_confirmation"]["translation_evidence"].as_str())
-            .is_some_and(|saved| saved == translation_evidence(block))
+    TextBlockRef(block).refresh_confirmed_translation()
 }
 
 fn has_content(block: &Value) -> bool {
-    truth(&block["translation"]) && !truth(&block["error"])
-}
-pub(crate) fn allowed(block: &Value, block_id: Option<&str>) -> bool {
-    !truth(&block["edited"])
-        && (block_id.is_some() || !refresh_confirmed_translation(block))
-        && !keeps_original(block)
-        && !crate::page::mask::ocr_review::suppressed(block)
-        && block["overlay"] != "skip"
-        && block["text_kind"] != "noise"
-        && block_id.is_none_or(|id| text(&block["id"]) == id)
+    TextBlockRef(block).has_content()
 }
 
-// An absent override inherits the page configuration. An explicit null means
-// the producer of legacy text is unknown and the result must be refreshed.
+pub(crate) fn allowed(block: &Value, block_id: Option<&str>) -> bool {
+    TextBlockRef(block).allowed(block_id, crate::page::mask::ocr_review::suppressed(block))
+}
+
 fn config_matches(block: &Value, config: &Value, page_changed: bool) -> bool {
-    !truth(&block["source_translation_pending"])
-        && block.get("translation_config_override").map_or(!page_changed, |prior| prior == config)
+    TextBlockRef(block).config_matches(config, page_changed)
 }
 
 pub(crate) fn needs_translation(block: &Value, config: &Value, page_changed: bool) -> bool {
-    !has_content(block) || !config_matches(block, config, page_changed)
+    TextBlockRef(block).needs_translation(config, page_changed)
 }
 
 pub(crate) fn accept_block(block: &mut Value, value: &Value, config: &Value, page_changed: bool,
     glossary: &[crate::translate::glossary::Entry]) {
-    block["translation"] = value.clone();
-    block["error"] = json!("");
-    remove(block, &["retranslation_error", "vision_source", "source_translation_pending"]);
-    block["quality_warnings"] = json!(protocol::quality_warnings(&block["source"], value));
-    protocol::record_glossary_echo(block, "translation", glossary);
-    if page_changed {
-        block["translation_config_override"] = config.clone();
-    } else {
-        remove(block, &["translation_config_override"]);
-    }
+    let warnings = protocol::quality_warnings(&block["source"], value);
+    let word = protocol::approved_verbatim_term(&block["source"], value, glossary).map(str::to_owned);
+    TextBlock::update(block, |typed| {
+        typed.accept_translation(value.clone(), warnings, word, page_changed.then_some(config));
+    });
 }
 
 pub(crate) fn record_failure(block: &mut Value, reason: &Value) {
-    // The overlay hides blocks carrying an error. A failed attempt does not
-    // invalidate the text (or the complete dialogue) that is still displayed.
-    if has_content(block) || truth(&block["dialogue_translation_complete"]) {
-        block["retranslation_error"] = reason.clone();
-    } else {
-        remove(block, &["retranslation_error"]);
-        block["error"] = reason.clone();
-    }
+    TextBlock::update(block, |typed| typed.record_failure(reason.clone()));
 }
 
 // Some old dialogues have a usable full translation but no per-box text.
@@ -259,31 +213,8 @@ pub(super) fn finish_config(page: &mut Value, config: &Value, page_changed: bool
     let mut changed = false;
     let prior = page["translation_config"].clone();
     for b in page["blocks"].as_array_mut().expect("validated blocks") {
-        if truth(&b["edited"]) || block_id.is_some_and(|id| b["id"] != id) {
-            continue;
-        }
-        let eligible = allowed(b, block_id);
-        if eligible && b.get("retranslation_error").is_some() {
-            changed = true;
-            remove(b, &["retranslation_error"]);
-        }
-        if block_id.is_some() {
-            continue;
-        }
-        if eligible && b.get("translation_config_override") == Some(config) {
-            changed = true;
-            remove(b, &["translation_config_override"]);
-        } else if page_changed && !eligible && truth(&b["translation"])
-            && b.get("translation_config_override").is_none() {
-            // Historically hidden translations did not reliably inherit the
-            // page model. Keep their unknown provenance explicit.
-            changed = true;
-            b["translation_config_override"] = if keeps_original(b) || crate::page::mask::ocr_review::suppressed(b) {
-                Value::Null
-            } else {
-                prior.clone()
-            };
-        }
+        let suppressed = crate::page::mask::ocr_review::suppressed(b);
+        changed |= TextBlock::finish_config(b, config, &prior, page_changed, block_id, suppressed);
     }
     if block_id.is_none() && (page["model"] != config["model"] || prior != *config) {
         changed = true;
@@ -1012,3 +943,6 @@ mod tests {
 
 #[cfg(test)]
 mod concurrency_tests;
+
+#[cfg(test)]
+mod block_compat_tests;
