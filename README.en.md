@@ -129,6 +129,21 @@ Upstream components include [Mokuro](https://github.com/kha-white/mokuro), [Mang
 
 ## Manga translation benchmark
 
+### Four vision model configurations on one 60-page chapter
+
+Each cell shows **total translation time / generation speed in tokens per second**. The single-page run used page 3. The other runs started at page 1. All four configurations used the same OCR, previous-page policy and Koma chapter queue. Times exclude model loading and OCR.
+
+| Configuration | 1 page | 10 pages | 60 pages | Accepted blocks, 60 pages |
+|---|---:|---:|---:|---:|
+| Qwen3.5 9B | 5.50 s / 73.74 | 44.18 s / 75.11 | 343.39 s / 77.93 | 362/453 |
+| Qwen3.8 27B | 11.05 s / 26.39 | 122.84 s / 26.80 | 677.23 s / 27.11 | 452/453 |
+| Qwen3.8 27B + Inco-Splash | 11.41 s / 23.34 | 90.13 s / 56.67 | 497.67 s / 61.74 | 452/453 |
+| Qwen4 35B-A3B | 8.23 s / 30.32 | 36.81 s / 124.19 | 184.25 s / 130.83 | 448/453 |
+
+Koma-accepted blocks and output lengths vary by model. [Method, delivery counts and request-level measurements (Chinese)](docs/records/fh-vision-models-2026-12-07.md)
+
+### Earlier benchmarks
+
 In a 95-page FH benchmark, the image worker peaked at 2.60 GiB during export, down from 14.14 GiB. With translations held fixed, all 95 output images matched pixel for pixel. [Chapter processing and export measurements (Chinese)](docs/records/fh-benchmark-2026-11-26.md)
 
 Japanese-to-Chinese translation on a Mac Studio (M5 Max, 64 GB) with Koma v0.22, macOS 27.0.1 and oMLX 0.7.3, tested on November 21, 2026. The two 4-bit models were `Qwen3.5-9B-The-Defiant-Fable-Uncensored-Heretic-MLX-4bit` (9B) and `Qwen3.8-27B-Uncensored-MLX-4bit` (27B).
